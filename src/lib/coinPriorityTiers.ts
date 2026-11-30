@@ -69,6 +69,7 @@ const BY_BASE: Record<string, CoinTier> = {
   RENDER: "A",
   DOT: "A",
   INJ: "A",
+  ICP: "A", // Internet Computer — CMC fallback if no Coins.ph PHP pair
   HYPE: "A", // user priority — strong product; still confirm PHP venue depth
 
   // B — conditional (pause if no bag)

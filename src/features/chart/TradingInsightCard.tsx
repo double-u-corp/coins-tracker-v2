@@ -87,6 +87,7 @@ function formatAssetLabel(symbol: string): { base: string; pair: string; label: 
     NEAR: "NEAR Protocol L1 blockchain — crypto token, not “near” as in proximity",
     DOT: "Polkadot DOT — L1 / parachain ecosystem crypto token, not a punctuation mark",
     INJ: "Injective INJ — crypto L1 / DeFi protocol token",
+    ICP: "Internet Computer (ICP) — DFINITY L1 blockchain crypto token, not ICP blood test / intracranial pressure",
     SKY: "Sky protocol (MakerDAO-related)",
     TRUMP: "TRUMP meme coin on Solana — not the person as a news topic alone",
     SOL: "Solana",
