@@ -606,6 +606,9 @@ export default function LongScanView({
         const key = journalSymbol.toUpperCase();
         return { ...prev, [key]: (prev[key] || 0) + 1 };
       });
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("coin-watch-refresh"));
+      }
     } catch (err) {
       setJournalError((err as Error).message);
     } finally {
@@ -706,6 +709,9 @@ export default function LongScanView({
         throw new Error((data as { error?: string }).error || `Save failed (${res.status})`);
       }
       await loadLongScanJournalFeed();
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("coin-watch-refresh"));
+      }
     },
     [loadLongScanJournalFeed]
   );
@@ -742,6 +748,9 @@ export default function LongScanView({
         throw new Error((data as { error?: string }).error || `Update failed (${res.status})`);
       }
       await loadLongScanJournalFeed();
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("coin-watch-refresh"));
+      }
     },
     [loadLongScanJournalFeed]
   );

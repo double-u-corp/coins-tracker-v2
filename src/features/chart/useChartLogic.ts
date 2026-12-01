@@ -306,6 +306,9 @@ export function useChartLogic() {
       );
     }
     loadJournal();
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("coin-watch-refresh"));
+    }
   }
 
   async function updateJournalEntry(id: number, input: { title?: string; notes?: string }) {
@@ -319,6 +322,9 @@ export function useChartLogic() {
       throw new Error(errData.error || errData.message || "Failed to update entry");
     }
     loadJournal();
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("coin-watch-refresh"));
+    }
   }
 
 
