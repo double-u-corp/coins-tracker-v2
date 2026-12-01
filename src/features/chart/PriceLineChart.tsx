@@ -40,8 +40,8 @@ export interface PriceLineChartProps {
   sessionMarkers?: { hours: number[]; color: string; name: string }[];
   /** Live / latest price — shown as a distinct dot on the last bar (Spot). */
   currentPrice?: number | null;
-  /** Spot buys plotted on the matching Manila day at fill price. */
-  buyMarks?: { dayKey: string; price: number }[] | null;
+  /** Spot buys plotted on the matching Manila day at fill price (per venue). */
+  buyMarks?: { dayKey: string; price: number; venue?: string }[] | null;
   /** Optional analysis overlays controlled from parent (Spot). */
   overlayControls?: {
     showClose?: boolean;
