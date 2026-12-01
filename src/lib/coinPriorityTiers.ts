@@ -70,6 +70,8 @@ const BY_BASE: Record<string, CoinTier> = {
   DOT: "A",
   INJ: "A",
   ICP: "A", // Internet Computer — CMC fallback if no Coins.ph PHP pair
+  AVAX: "A", // Avalanche — CMC fallback if no reliable AVAXPHP
+  APT: "A", // Aptos L1 — CMC fallback if no reliable APTPHP
   HYPE: "A", // user priority — strong product; still confirm PHP venue depth
 
   // B — conditional (pause if no bag)

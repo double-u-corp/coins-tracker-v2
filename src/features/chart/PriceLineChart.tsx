@@ -41,7 +41,7 @@ export interface PriceLineChartProps {
   /** Live / latest price — shown as a distinct dot on the last bar (Spot). */
   currentPrice?: number | null;
   /** Spot buys plotted on the matching Manila day at fill price. */
-  buyMarks?: { dayKey: string; price: number; venue?: string | null }[] | null;
+  buyMarks?: { dayKey: string; price: number }[] | null;
   /** Optional analysis overlays controlled from parent (Spot). */
   overlayControls?: {
     showClose?: boolean;
@@ -243,11 +243,8 @@ export default function PriceLineChart({
         const hit = manilaH != null && m.hours.includes(manilaH);
         sessionFields[`sessionPrice${mi}`] = hit ? px : null;
       });
-      const buyByVenue: Record<string, number | null> = {
-        coins_ph: null,
-        maya: null,
-        gcash: null,
-      };
+      const buyByVenue: Record<string, number | null> = {};
+      for (const v of VENUES) buyByVenue[v] = null;
       if (buyMarks?.length && rawPeriod) {
         const tms = new Date(rawPeriod).getTime();
         if (Number.isFinite(tms)) {
@@ -261,12 +258,12 @@ export default function PriceLineChart({
           }
         }
       }
+      const buyPriceFields: Record<string, number | null> = {};
+      for (const v of VENUES) buyPriceFields[`buyPrice_${v}`] = buyByVenue[v] ?? null;
       return {
         ...p,
         price: px,
-        buyPrice_coins_ph: buyByVenue.coins_ph,
-        buyPrice_maya: buyByVenue.maya,
-        buyPrice_gcash: buyByVenue.gcash,
+        ...buyPriceFields,
         hotPrice: isHotSlot ? px : null,
         isHotSlot,
         ...sessionFields,

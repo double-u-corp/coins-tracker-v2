@@ -17,7 +17,7 @@ export const createTransactionSchema = z
       .nullable(),
     type: z.enum(["buy", "sell", "deposit", "withdraw"]),
     venue: z
-      .enum(["coins_ph", "maya", "gcash"])
+      .enum(["coins_ph", "maya", "gcash", "gotyme"])
       .optional()
       .default("coins_ph"),
     phpAmount: z.coerce
@@ -105,7 +105,7 @@ export type TransactionView = z.infer<typeof transactionSchema>;
 export const portfolioEntrySchema = z.object({
   symbol: z.string(),
   name: z.string(),
-  /** coins_ph | maya | gcash — separate bags; same symbol can appear multiple times */
+  /** coins_ph | maya | gcash | gotyme — separate bags; same symbol can appear multiple times */
   venue: z.string().default("coins_ph"),
   holdings: z.number(), // net coins held = totalBought - totalSold
   spent: z.number(), // net PHP invested = totalPhpSpent (buys) - totalPhpReceived (sells)

@@ -88,6 +88,8 @@ function formatAssetLabel(symbol: string): { base: string; pair: string; label: 
     DOT: "Polkadot DOT — L1 / parachain ecosystem crypto token, not a punctuation mark",
     INJ: "Injective INJ — crypto L1 / DeFi protocol token",
     ICP: "Internet Computer (ICP) — DFINITY L1 blockchain crypto token, not ICP blood test / intracranial pressure",
+    AVAX: "Avalanche (AVAX) — L1 blockchain crypto token / AVAXPHP pair, not the English word “avalanche” alone",
+    APT: "Aptos (APT) — L1 blockchain crypto token / APTPHP pair, not apartment / generic APT abbreviation",
     SKY: "Sky protocol (MakerDAO-related)",
     TRUMP: "TRUMP meme coin on Solana — not the person as a news topic alone",
     SOL: "Solana",
