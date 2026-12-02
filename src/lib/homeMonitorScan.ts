@@ -1,12 +1,13 @@
 /**
  * One bulk scan for Home Monitor board:
- * Near 30d support · RSI oversold · Near 20 SMA cross — top 8 each, then UI merges/dedupes.
+ * Near 30d support · RSI oversold · Near 20 SMA · Spot LONG bias — top 8 each, then UI merges/dedupes.
  * Results stored in CatalystLog — Home loads snapshot (1 read) unless user re-runs.
  */
 import prisma from "@/lib/prisma";
 import {
   calculateRSIAt,
   calculateSMAAt,
+  computeConfluenceSignal,
 } from "@/features/chart/Technicals";
 import type { ChartPoint } from "@/validators/recordSchema";
 
@@ -16,7 +17,7 @@ export const HOME_MONITOR_CATEGORY = "HomeMonitor";
 const SKIP = new Set(["BTCPHP", "BTC", "ETHPHP", "ETH", "XAUTPHP", "XAUT"]);
 const DAYS = 100;
 
-export type MonitorTag = "support" | "rsi" | "sma20";
+export type MonitorTag = "support" | "rsi" | "sma20" | "long";
 
 export type MonitorHitBase = {
   symbol: string;
@@ -49,6 +50,13 @@ export type NearSma20Hit = MonitorHitBase & {
   distPct: number;
 };
 
+/** Spot confluence LONG / STRONG LONG (same engine as Spot page). */
+export type LongBiasHit = MonitorHitBase & {
+  bias: string;
+  confluenceScore: number;
+  maxPossibleScore: number;
+};
+
 export type HomeMonitorSnapshot = {
   scannedAt: string; // ISO
   scannedAtManila?: string;
@@ -58,6 +66,8 @@ export type HomeMonitorSnapshot = {
   rsiOversold: RsiOversoldHit[];
   /** Top 8 near/touching 20 SMA (added for merged board). */
   nearSma20?: NearSma20Hit[];
+  /** Top 8 Spot LONG / STRONG LONG (same confluence as chart). */
+  longBias?: LongBiasHit[];
 };
 
 function manilaLabel(d = new Date()): string {
@@ -245,6 +255,33 @@ function scoreNearSma20(points: ChartPoint[]): Omit<NearSma20Hit, "symbol" | "na
   };
 }
 
+/**
+ * Spot LONG / STRONG LONG via the same computeConfluenceSignal as the chart page.
+ * Daily bars from poll aggregates; no intraday swing series here (structure is context-only on Spot score anyway).
+ */
+function scoreLongBias(points: ChartPoint[]): Omit<LongBiasHit, "symbol" | "name"> | null {
+  if (points.length < 20) return null;
+  const price = points[points.length - 1].close ?? points[points.length - 1].high;
+  if (!(price > 0)) return null;
+  const c = computeConfluenceSignal(points, { currentPrice: price, mode: "spot" });
+  if (!c.bias.includes("LONG")) return null;
+  // Prefer stronger scores; STRONG LONG ranks above LONG at same numeric score
+  const strongBonus = c.bias === "STRONG LONG" ? 20 : 0;
+  const score = c.score * 10 + strongBonus + (c.confidence || 0) * 5;
+  const detail =
+    c.bias === "STRONG LONG"
+      ? `STRONG LONG · score ${c.score >= 0 ? "+" : ""}${c.score}/±${c.maxPossibleScore}`
+      : `LONG · score ${c.score >= 0 ? "+" : ""}${c.score}/±${c.maxPossibleScore}`;
+  return {
+    priceAtScan: price,
+    bias: c.bias,
+    confluenceScore: c.score,
+    maxPossibleScore: c.maxPossibleScore,
+    detail,
+    score,
+  };
+}
+
 export async function loadHomeMonitorSnapshot(): Promise<HomeMonitorSnapshot | null> {
   try {
     const log = await prisma.catalystLog.findUnique({
@@ -255,6 +292,7 @@ export async function loadHomeMonitorSnapshot(): Promise<HomeMonitorSnapshot | n
     if (!j?.scannedAt) return null;
     // Normalize older snapshots that pre-date nearSma20
     if (!Array.isArray(j.nearSma20)) j.nearSma20 = [];
+    if (!Array.isArray(j.longBias)) j.longBias = [];
     if (!Array.isArray(j.nearSupport)) j.nearSupport = [];
     if (!Array.isArray(j.rsiOversold)) j.rsiOversold = [];
     if (!Array.isArray(j.fastPump)) j.fastPump = [];
@@ -297,6 +335,7 @@ export async function runHomeMonitorScan(): Promise<HomeMonitorSnapshot> {
   const pump: FastPumpHit[] = [];
   const rsiHits: RsiOversoldHit[] = [];
   const smaHits: NearSma20Hit[] = [];
+  const longHits: LongBiasHit[] = [];
 
   for (const c of active) {
     const rows = byCoin.get(c.id) || [];
@@ -310,12 +349,15 @@ export async function runHomeMonitorScan(): Promise<HomeMonitorSnapshot> {
     if (rs) rsiHits.push({ symbol: c.symbol, name, ...rs });
     const sm = scoreNearSma20(points);
     if (sm) smaHits.push({ symbol: c.symbol, name, ...sm });
+    const lg = scoreLongBias(points);
+    if (lg) longHits.push({ symbol: c.symbol, name, ...lg });
   }
 
   near.sort((a, b) => b.score - a.score);
   pump.sort((a, b) => b.score - a.score);
   rsiHits.sort((a, b) => b.score - a.score);
   smaHits.sort((a, b) => b.score - a.score);
+  longHits.sort((a, b) => b.score - a.score);
 
   const now = new Date();
   const snapshot: HomeMonitorSnapshot = {
@@ -326,6 +368,7 @@ export async function runHomeMonitorScan(): Promise<HomeMonitorSnapshot> {
     fastPump: [] /* deprecated: weekly Timing soft/hot windows */,
     rsiOversold: rsiHits.slice(0, 8),
     nearSma20: smaHits.slice(0, 8),
+    longBias: longHits.slice(0, 8),
   };
 
   await prisma.catalystLog.upsert({

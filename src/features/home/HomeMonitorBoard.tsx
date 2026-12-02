@@ -8,6 +8,7 @@ import type {
   NearSma20Hit,
   NearSupportHit,
   RsiOversoldHit,
+  LongBiasHit,
 } from "@/lib/homeMonitorScan";
 import { isOlderThanLastPoll, lastCompletedManilaPollSlot, nextManilaPollSlot } from "@/lib/pollWindowCache";
 import { compareByTier, getCoinTier } from "@/lib/coinPriorityTiers";
@@ -43,6 +44,10 @@ const TAG_META: Record<
   sma20: {
     label: "Near 20 SMA",
     className: "border-amber-300 bg-amber-100 text-amber-950",
+  },
+  long: {
+    label: "LONG",
+    className: "border-emerald-400 bg-emerald-100 text-emerald-950",
   },
 };
 
@@ -100,6 +105,9 @@ function mergeMonitorHits(snap: HomeMonitorSnapshot | null): MergedHit[] {
       distPct: (h as NearSma20Hit).distPct,
       sma20: (h as NearSma20Hit).sma20,
     });
+  }
+  for (const h of snap.longBias || []) {
+    upsert(h, "long", {});
   }
 
   return [...map.values()].sort((a, b) => {
@@ -232,6 +240,7 @@ function buildEntryMonitorPrompt(
   near: MonitorHitBase[],
   rsi: MonitorHitBase[],
   sma20: MonitorHitBase[],
+  longBias: MonitorHitBase[],
   watchPlan: CoinPx[]
 ): string {
   const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Manila" });
@@ -261,7 +270,7 @@ function buildEntryMonitorPrompt(
   lines.push(``);
 
   lines.push(
-    `## Merged monitor board (unique coins · tags: 30d support / RSI oversold / Near 20 SMA)`
+    `## Merged monitor board (unique coins · tags: 30d support / RSI oversold / Near 20 SMA / Spot LONG)`
   );
   if (!merged.length) lines.push(`(none in merged board right now)`);
   else {
@@ -347,6 +356,21 @@ function buildEntryMonitorPrompt(
   }
   lines.push(``);
 
+  lines.push(`## List E — Spot LONG / STRONG LONG · top 8 (same confluence as Spot page)`);
+  if (!longBias.length) lines.push(`(none loaded)`);
+  else {
+    [...longBias]
+      .sort((a, b) => compareByTier(a.symbol, b.symbol, a.name, b.name))
+      .forEach((r, i) => {
+        const sym = (r.symbol || "").toUpperCase();
+        const base = r.name || sym.replace(/PHP$/i, "");
+        lines.push(
+          `${i + 1}. **${base}** (\`${sym}\`) · tier ${getCoinTier(sym)} — ${r.detail || "LONG"}`
+        );
+      });
+  }
+  lines.push(``);
+
   lines.push(`## Rules`);
   lines.push(`- Neutral research only — no trading verdicts.`);
   lines.push(`- Verified sources only; no training-memory headlines; no invented dates.`);
@@ -380,7 +404,7 @@ function buildEntryMonitorPrompt(
 }
 
 /**
- * Merged Monitor board: Near support + RSI oversold + Near 20 SMA (top 8 each, deduped).
+ * Merged Monitor board: Near support + RSI + Near 20 SMA + Spot LONG (top 8 each, deduped).
  * Home load = GET snapshot only. POST only when user clicks Run.
  */
 export default function HomeMonitorBoard({
@@ -446,12 +470,14 @@ export default function HomeMonitorBoard({
     (snap?.nearSupport?.length || 0) +
       (snap?.rsiOversold?.length || 0) +
       (snap?.nearSma20?.length || 0) +
+      (snap?.longBias?.length || 0) +
       watchPlanCoins.length >
     0;
 
   const nSupport = snap?.nearSupport?.length || 0;
   const nRsi = snap?.rsiOversold?.length || 0;
   const nSma = snap?.nearSma20?.length || 0;
+  const nLong = snap?.longBias?.length || 0;
 
   return (
     <section className="mb-6 rounded-xl border border-indigo-100 bg-white p-4 shadow-sm space-y-3">
@@ -461,17 +487,33 @@ export default function HomeMonitorBoard({
           <p className="text-[11px] text-slate-500 max-w-xl">
             Top 8 each: <span className="font-semibold">30d support</span>,{" "}
             <span className="font-semibold">RSI oversold</span>,{" "}
-            <span className="font-semibold">near 20 SMA cross</span> — then{" "}
-            <span className="font-semibold">merged / deduped</span> (up to ~24 unique). Shared coins
-            show multiple labels. One bulk scan, saved for reference. Home does not re-scan every
-            visit.
+            <span className="font-semibold">near 20 SMA</span>,{" "}
+            <span className="font-semibold">Spot LONG</span> — then{" "}
+            <span className="font-semibold">merged / deduped</span> (up to ~32 unique). Shared coins
+            show multiple labels. LONG uses the same confluence engine as Spot. One bulk scan, saved
+            for reference. Home does not re-scan every visit.
           </p>
           {snap?.scannedAt && (
-            <p className="mt-1 text-[11px] font-bold text-indigo-800">
-              Last run: {snap.scannedAtManila || new Date(snap.scannedAt).toLocaleString()} ·{" "}
-              {snap.coinCount} coins scanned · lists {nSupport}+{nRsi}+{nSma} →{" "}
-              {merged.length} unique
-            </p>
+            <>
+              <p className="mt-1 text-[11px] font-bold text-indigo-800">
+                Last run: {snap.scannedAtManila || new Date(snap.scannedAt).toLocaleString()} ·{" "}
+                {snap.coinCount} coins scanned · lists {nSupport}+{nRsi}+{nSma}+{nLong} →{" "}
+                {merged.length} unique
+              </p>
+              {isOlderThanLastPoll(snap.scannedAt) ? (
+                <p className="mt-1 rounded-md border border-amber-300 bg-amber-50 px-2 py-1.5 text-[11px] font-semibold text-amber-950">
+                  ⚠ Poll window: scan is older than last 3h print (
+                  {lastCompletedManilaPollSlot().label} Manila). Prices may have moved — lists stay
+                  until you re-run. Next print ~{nextManilaPollSlot().label} Manila.
+                </p>
+              ) : (
+                <p className="mt-1 rounded-md border border-emerald-200 bg-emerald-50/80 px-2 py-1.5 text-[11px] font-medium text-emerald-900">
+                  ✓ Poll window: scan is current vs last print (
+                  {lastCompletedManilaPollSlot().label} Manila). Unchanged until next 3h slot (~
+                  {nextManilaPollSlot().label}). Re-run only if you want a fresh ranking.
+                </p>
+              )}
+            </>
           )}
           {!snap && !loading && (
             <p className="mt-1 text-[11px] font-semibold text-amber-800">
@@ -490,13 +532,6 @@ export default function HomeMonitorBoard({
               still apply.
             </p>
           )}
-          {snap?.scannedAt && isOlderThanLastPoll(snap.scannedAt) && (
-            <p className="mt-1 text-[11px] font-semibold text-amber-800">
-              Scan is older than the last 3h print ({lastCompletedManilaPollSlot().label} Manila).
-              Lists still show until you re-run — prices may have moved. Next poll window:{" "}
-              {nextManilaPollSlot().label}.
-            </p>
-          )}
         </div>
         <div className="flex flex-wrap gap-1.5">
           <button
@@ -508,6 +543,7 @@ export default function HomeMonitorBoard({
                 snap?.nearSupport || [],
                 snap?.rsiOversold || [],
                 snap?.nearSma20 || [],
+                snap?.longBias || [],
                 watchPlanCoins
               );
               try {
