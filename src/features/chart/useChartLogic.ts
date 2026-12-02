@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { readPollCache, writePollCache } from "@/lib/pollWindowCache";
 import { useRouter } from "next/router";
 import { useAuth } from "@/features/auth/useAuth";
 import { chartBucketKey } from "@/lib/chartBucket";
@@ -130,13 +131,25 @@ export function useChartLogic() {
 
     const months = RANGE_MONTHS_MAP[range] ?? 12;
     const yearsParam = (months / 12).toFixed(2);
+    const cacheKey = `spot:daily:${symbol}:y${yearsParam}`;
+
+    const cached = readPollCache<ChartPoint[]>(cacheKey);
+    if (cached && cached.length > 0) {
+      setPoints(cached);
+      setChartLoading(false);
+      return;
+    }
 
     fetch(`/api/coins?type=chart&symbol=${symbol}&years=${yearsParam}&granularity=daily`)
       .then((res) => {
         if (!res.ok) throw new Error(`Failed to load chart data (${res.status})`);
         return res.json();
       })
-      .then((data: { points: ChartPoint[] }) => setPoints(data.points))
+      .then((data: { points: ChartPoint[] }) => {
+        const pts = data.points || [];
+        if (pts.length > 0) writePollCache(cacheKey, pts);
+        setPoints(pts);
+      })
       .catch((err) => setChartError((err as Error).message))
       .finally(() => setChartLoading(false));
   }, [symbol, range]);
@@ -149,10 +162,18 @@ export function useChartLogic() {
       setIntradayPoints(null);
       return;
     }
+    const cacheKey = `spot:3h:336:${symbol}`;
+    const cached = readPollCache<ChartPoint[]>(cacheKey);
+    if (cached && cached.length > 0) {
+      setIntradayPoints(cached);
+      return;
+    }
     fetch(`/api/coins?type=chart&symbol=${symbol}&granularity=3h&hours=336`)
       .then((res) => (res.ok ? res.json() : null))
       .then((data: { points: ChartPoint[] } | null) => {
-        setIntradayPoints(data?.points?.length ? data.points : null);
+        const pts = data?.points?.length ? data.points : null;
+        if (pts && pts.length > 0) writePollCache(cacheKey, pts);
+        setIntradayPoints(pts);
       })
       .catch(() => setIntradayPoints(null));
   }, [symbol]);
@@ -253,10 +274,18 @@ export function useChartLogic() {
       setConfluencePoints([]);
       return;
     }
+    const cacheKey = `spot:daily:${symbol}:y1.00`;
+    const cached = readPollCache<ChartPoint[]>(cacheKey);
+    if (cached && cached.length > 0) {
+      setConfluencePoints(cached);
+      return;
+    }
     fetch(`/api/coins?type=chart&symbol=${symbol}&years=1.00&granularity=daily`)
       .then((res) => (res.ok ? res.json() : null))
       .then((data: { points: ChartPoint[] } | null) => {
-        setConfluencePoints(data?.points?.length ? data.points : []);
+        const pts = data?.points?.length ? data.points : [];
+        if (pts.length > 0) writePollCache(cacheKey, pts);
+        setConfluencePoints(pts);
       })
       .catch(() => setConfluencePoints([]));
   }, [symbol]);

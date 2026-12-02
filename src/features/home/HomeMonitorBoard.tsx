@@ -9,6 +9,7 @@ import type {
   NearSupportHit,
   RsiOversoldHit,
 } from "@/lib/homeMonitorScan";
+import { isOlderThanLastPoll, lastCompletedManilaPollSlot, nextManilaPollSlot } from "@/lib/pollWindowCache";
 import { compareByTier, getCoinTier } from "@/lib/coinPriorityTiers";
 
 type CoinPx = { symbol: string; name?: string; currentPrice?: number | null };
@@ -487,6 +488,13 @@ export default function HomeMonitorBoard({
             <p className="mt-1 text-[11px] text-slate-600">
               Near 20 SMA list is empty this run (no coin inside the approach band). Support / RSI
               still apply.
+            </p>
+          )}
+          {snap?.scannedAt && isOlderThanLastPoll(snap.scannedAt) && (
+            <p className="mt-1 text-[11px] font-semibold text-amber-800">
+              Scan is older than the last 3h print ({lastCompletedManilaPollSlot().label} Manila).
+              Lists still show until you re-run — prices may have moved. Next poll window:{" "}
+              {nextManilaPollSlot().label}.
             </p>
           )}
         </div>

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { readPollCache, writePollCache } from "@/lib/pollWindowCache";
 import { useRouter } from "next/router";
 import type { CoinSummary, DailyRecord, ChartPoint } from "@/validators/recordSchema";
 
@@ -76,6 +77,16 @@ export function useCalendarLogic() {
     setLoading(true);
     setError(null);
 
+    const cacheKey = `calendar:month:${monthParam}:n${coinOptions.length}`;
+    const cached = readPollCache<MultiCoinRecords>(cacheKey);
+    if (cached && Object.keys(cached).length > 0) {
+      setAllCoinsData(cached);
+      setLoading(false);
+      return () => {
+        cancelled = true;
+      };
+    }
+
     Promise.all(
       coinOptions.map((coin) =>
         fetch(`/api/coins?type=calendar&symbol=${coin.symbol}&month=${monthParam}`)
@@ -90,6 +101,7 @@ export function useCalendarLogic() {
           results.forEach((r) => {
             map[r.symbol] = r.days;
           });
+          writePollCache(cacheKey, map);
           setAllCoinsData(map);
         }
       })
@@ -111,12 +123,22 @@ export function useCalendarLogic() {
       return;
     }
     let cancelled = false;
+    const cacheKey = `calendar:3h:960:${selectedSymbol}`;
+    const cached = readPollCache<ChartPoint[]>(cacheKey);
+    if (cached && cached.length > 0) {
+      setIntradayPoints(cached);
+      return () => {
+        cancelled = true;
+      };
+    }
     fetch(
       `/api/coins?type=chart&symbol=${encodeURIComponent(selectedSymbol)}&granularity=3h&hours=960`
     )
       .then((res) => (res.ok ? res.json() : { points: [] }))
       .then((data: { points?: ChartPoint[] }) => {
-        if (!cancelled) setIntradayPoints(Array.isArray(data.points) ? data.points : []);
+        const pts = Array.isArray(data.points) ? data.points : [];
+        if (pts.length > 0) writePollCache(cacheKey, pts);
+        if (!cancelled) setIntradayPoints(pts);
       })
       .catch(() => {
         if (!cancelled) setIntradayPoints([]);

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { readPollCache, writePollCache } from "@/lib/pollWindowCache";
 import Link from "next/link";
 import AlertBanner from "@/components/AlertBanner";
 import {
@@ -1018,7 +1019,8 @@ export default function SwingTimingView() {
         if (full) {
           dataByDaysRef.current = {};
           void loadMacroImpact(false);
-          void load(days, { refresh: false });
+          // refresh:true skips localStorage poll-window cache and rewrites it
+          void load(days, { refresh: true });
         }
       } else {
         setWeeklyBrief(null);
@@ -1141,6 +1143,8 @@ export default function SwingTimingView() {
   const load = useCallback(async (d: number, opts?: { refresh?: boolean }) => {
     const refresh = !!opts?.refresh;
     const key = (d === 7 || d === 14 || d === 28 ? d : 28) as 7 | 14 | 28;
+    const lsKey = `timing:activity:${key}`;
+
     if (!refresh && dataByDaysRef.current[key]) {
       const cached = dataByDaysRef.current[key]!;
       setData(cached);
@@ -1153,6 +1157,24 @@ export default function SwingTimingView() {
       setLoading(false);
       return;
     }
+
+    // Survive full page reload within the same 3h poll window
+    if (!refresh) {
+      const fromLs = readPollCache<TimingResponse>(lsKey);
+      if (fromLs) {
+        dataByDaysRef.current[key] = fromLs;
+        setData(fromLs);
+        setRefreshedAt(
+          (fromLs as { cacheUpdatedAt?: string }).cacheUpdatedAt ||
+            fromLs.generatedAt ||
+            null
+        );
+        setError(null);
+        setLoading(false);
+        return;
+      }
+    }
+
     setLoading(true);
     setError(null);
     try {
@@ -1165,6 +1187,7 @@ export default function SwingTimingView() {
       if (!res.ok) throw new Error(`Failed to load (${res.status})`);
       const json: TimingResponse = await res.json();
       dataByDaysRef.current[key] = json;
+      writePollCache(lsKey, json);
       setData(json);
       setRefreshedAt(
         (json as { cacheUpdatedAt?: string }).cacheUpdatedAt ||
