@@ -1,22 +1,118 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { formatPhp } from "@/lib/format";
-import type { HomeMonitorSnapshot, MonitorHitBase } from "@/lib/homeMonitorScan";
+import type {
+  HomeMonitorSnapshot,
+  MonitorHitBase,
+  MonitorTag,
+  NearSma20Hit,
+  NearSupportHit,
+  RsiOversoldHit,
+} from "@/lib/homeMonitorScan";
 import { compareByTier, getCoinTier } from "@/lib/coinPriorityTiers";
 
 type CoinPx = { symbol: string; name?: string; currentPrice?: number | null };
+
+type MergedHit = MonitorHitBase & {
+  tags: MonitorTag[];
+  /** Extra bits for label chips */
+  positionPct?: number;
+  rsi?: number;
+  distPct?: number;
+  sma20?: number | null;
+};
 
 function pctChange(atScan: number, now: number | null | undefined): number | null {
   if (!(atScan > 0) || now == null || !(now > 0)) return null;
   return ((now - atScan) / atScan) * 100;
 }
 
-/** Scan → now path as a mini bar diagram (not a price table). */
+const TAG_META: Record<
+  MonitorTag,
+  { label: string; className: string }
+> = {
+  support: {
+    label: "30d support",
+    className: "border-violet-300 bg-violet-100 text-violet-900",
+  },
+  rsi: {
+    label: "RSI oversold",
+    className: "border-sky-300 bg-sky-100 text-sky-900",
+  },
+  sma20: {
+    label: "Near 20 SMA",
+    className: "border-amber-300 bg-amber-100 text-amber-950",
+  },
+};
+
+/** Merge top-8 lists → unique coins with multi-tag labels (max ~24). */
+function mergeMonitorHits(snap: HomeMonitorSnapshot | null): MergedHit[] {
+  if (!snap) return [];
+  const map = new Map<string, MergedHit>();
+
+  const upsert = (
+    h: MonitorHitBase,
+    tag: MonitorTag,
+    extra?: Partial<MergedHit>
+  ) => {
+    const key = h.symbol.toUpperCase();
+    const prev = map.get(key);
+    if (!prev) {
+      map.set(key, {
+        symbol: h.symbol,
+        name: h.name,
+        priceAtScan: h.priceAtScan,
+        detail: h.detail,
+        score: h.score,
+        tags: [tag],
+        ...extra,
+      });
+      return;
+    }
+    if (!prev.tags.includes(tag)) prev.tags.push(tag);
+    // Prefer the stronger score; keep the richer detail lines joined
+    if (h.score > prev.score) prev.score = h.score;
+    if (h.detail && !prev.detail.includes(h.detail.slice(0, 24))) {
+      prev.detail = `${prev.detail} · ${h.detail}`;
+    }
+    if (extra?.positionPct != null) prev.positionPct = extra.positionPct;
+    if (extra?.rsi != null) prev.rsi = extra.rsi;
+    if (extra?.distPct != null) prev.distPct = extra.distPct;
+    if (extra?.sma20 != null) prev.sma20 = extra.sma20;
+    // Keep a representative scan price (average of known scans if both differ a lot is overkill)
+    if (h.priceAtScan > 0) prev.priceAtScan = h.priceAtScan;
+  };
+
+  for (const h of snap.nearSupport || []) {
+    upsert(h, "support", {
+      positionPct: (h as NearSupportHit).positionPct,
+    });
+  }
+  for (const h of snap.rsiOversold || []) {
+    upsert(h, "rsi", {
+      rsi: (h as RsiOversoldHit).rsi,
+      sma20: (h as RsiOversoldHit).sma20,
+    });
+  }
+  for (const h of snap.nearSma20 || []) {
+    upsert(h, "sma20", {
+      distPct: (h as NearSma20Hit).distPct,
+      sma20: (h as NearSma20Hit).sma20,
+    });
+  }
+
+  return [...map.values()].sort((a, b) => {
+    // Multi-tag first, then score
+    if (b.tags.length !== a.tags.length) return b.tags.length - a.tags.length;
+    return b.score - a.score;
+  });
+}
+
 function HitRow({
   hit,
   nowPrice,
 }: {
-  hit: MonitorHitBase;
+  hit: MergedHit;
   nowPrice: number | null | undefined;
 }) {
   const scan = hit.priceAtScan;
@@ -40,7 +136,17 @@ function HitRow({
               {hit.symbol}
             </span>
           </div>
-          <p className="text-[11px] text-slate-600 leading-snug">{hit.detail}</p>
+          <div className="mt-1 flex flex-wrap gap-1">
+            {hit.tags.map((t) => (
+              <span
+                key={t}
+                className={`rounded border px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-wide ${TAG_META[t].className}`}
+              >
+                {TAG_META[t].label}
+              </span>
+            ))}
+          </div>
+          <p className="mt-1 text-[11px] text-slate-600 leading-snug">{hit.detail}</p>
         </div>
         <Link
           href={`/chart?symbol=${encodeURIComponent(hit.symbol)}`}
@@ -50,7 +156,6 @@ function HitRow({
         </Link>
       </div>
 
-      {/* Horizontal path: scan marker → now marker */}
       <div className="relative mt-1 mb-1 h-10 select-none">
         <div className="absolute left-0 right-0 top-1/2 h-1.5 -translate-y-1/2 rounded-full bg-slate-100" />
         {now != null && Math.abs(nowPct - scanPct) > 0.5 && (
@@ -64,13 +169,11 @@ function HitRow({
             }}
           />
         )}
-        {/* Scan dot */}
         <div
           className="absolute top-1/2 z-10 h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white bg-slate-500 shadow"
           style={{ left: `${scanPct}%` }}
           title={`At scan ${formatPhp(scan)}`}
         />
-        {/* Now dot */}
         {now != null && (
           <div
             className={`absolute top-1/2 z-20 h-4 w-4 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow ${
@@ -122,46 +225,12 @@ function HitRow({
   );
 }
 
-function Section({
-  title,
-  subtitle,
-  hits,
-  priceBySym,
-  empty,
-}: {
-  title: string;
-  subtitle: string;
-  hits: MonitorHitBase[];
-  priceBySym: Map<string, number | null>;
-  empty: string;
-}) {
-  return (
-    <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3 space-y-2">
-      <div>
-        <h3 className="text-sm font-extrabold text-slate-900">{title}</h3>
-        <p className="text-[11px] text-slate-500">{subtitle}</p>
-      </div>
-      {hits.length === 0 ? (
-        <p className="text-xs text-slate-500 py-2">{empty}</p>
-      ) : (
-        <div className="space-y-1.5">
-          {hits.map((h) => (
-            <HitRow
-              key={h.symbol}
-              hit={h}
-              nowPrice={priceBySym.get(h.symbol.toUpperCase()) ?? null}
-            />
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
-/** Combined research prompt: near support + RSI oversold + Watch/plan not held. */
+/** Combined research prompt: merged board lists + Watch/plan. */
 function buildEntryMonitorPrompt(
+  merged: MergedHit[],
   near: MonitorHitBase[],
   rsi: MonitorHitBase[],
+  sma20: MonitorHitBase[],
   watchPlan: CoinPx[]
 ): string {
   const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Manila" });
@@ -189,21 +258,40 @@ function buildEntryMonitorPrompt(
     `When many names compete, prefer researching **A/S** first if a technical setup exists. Never force a buy.`
   );
   lines.push(``);
-  lines.push(`## List A — Near 30-day support · top 8 (app context only)`);
-  if (!near.length) lines.push(`(none in list right now)`);
+
+  lines.push(
+    `## Merged monitor board (unique coins · tags: 30d support / RSI oversold / Near 20 SMA)`
+  );
+  if (!merged.length) lines.push(`(none in merged board right now)`);
   else {
-    const sortedNear = [...near].sort((a, b) =>
+    const sorted = [...merged].sort((a, b) =>
       compareByTier(a.symbol, b.symbol, a.name, b.name)
     );
-    sortedNear.forEach((h, i) => {
+    sorted.forEach((h, i) => {
       const base = h.name || h.symbol.replace(/PHP$/i, "");
       const tier = getCoinTier(h.symbol);
+      const tags = h.tags.map((t) => TAG_META[t].label).join(" + ");
       lines.push(
-        `${i + 1}. **${base}** (\`${h.symbol}\`) · tier ${tier} — ${h.detail || "near support"}`
+        `${i + 1}. **${base}** (\`${h.symbol}\`) · tier ${tier} · [${tags}] — ${h.detail || "monitor"}`
       );
     });
   }
   lines.push(``);
+
+  lines.push(`## List A — Near 30-day support · top 8 (source list)`);
+  if (!near.length) lines.push(`(none in list right now)`);
+  else {
+    [...near]
+      .sort((a, b) => compareByTier(a.symbol, b.symbol, a.name, b.name))
+      .forEach((h, i) => {
+        const base = h.name || h.symbol.replace(/PHP$/i, "");
+        lines.push(
+          `${i + 1}. **${base}** (\`${h.symbol}\`) · tier ${getCoinTier(h.symbol)} — ${h.detail || "near support"}`
+        );
+      });
+  }
+  lines.push(``);
+
   lines.push(`## List B — Watch / plan · not held`);
   const plan = watchPlan
     .filter((c) => c && String(c.symbol || "").trim())
@@ -227,22 +315,37 @@ function buildEntryMonitorPrompt(
     });
   }
   lines.push(``);
-  lines.push(`## List C — RSI oversold (app context only)`);
+
+  lines.push(`## List C — RSI oversold · top 8 (source list)`);
   if (!rsi.length) lines.push(`(none loaded)`);
   else {
-    const sortedRsi = [...rsi].sort((a, b) =>
-      compareByTier(a.symbol, b.symbol, a.name, b.name)
-    );
-    sortedRsi.forEach((r, i) => {
-      const sym = (r.symbol || "").toUpperCase();
-      const base = r.name || sym.replace(/PHP$/i, "");
-      const tier = getCoinTier(sym);
-      lines.push(
-        `${i + 1}. **${base}** (\`${sym}\`) · tier ${tier} — ${r.detail || "RSI oversold"}`
-      );
-    });
+    [...rsi]
+      .sort((a, b) => compareByTier(a.symbol, b.symbol, a.name, b.name))
+      .forEach((r, i) => {
+        const sym = (r.symbol || "").toUpperCase();
+        const base = r.name || sym.replace(/PHP$/i, "");
+        lines.push(
+          `${i + 1}. **${base}** (\`${sym}\`) · tier ${getCoinTier(sym)} — ${r.detail || "RSI oversold"}`
+        );
+      });
   }
   lines.push(``);
+
+  lines.push(`## List D — Near / touch 20 SMA · top 8 (source list)`);
+  if (!sma20.length) lines.push(`(none loaded)`);
+  else {
+    [...sma20]
+      .sort((a, b) => compareByTier(a.symbol, b.symbol, a.name, b.name))
+      .forEach((r, i) => {
+        const sym = (r.symbol || "").toUpperCase();
+        const base = r.name || sym.replace(/PHP$/i, "");
+        lines.push(
+          `${i + 1}. **${base}** (\`${sym}\`) · tier ${getCoinTier(sym)} — ${r.detail || "near 20 SMA"}`
+        );
+      });
+  }
+  lines.push(``);
+
   lines.push(`## Rules`);
   lines.push(`- Neutral research only — no trading verdicts.`);
   lines.push(`- Verified sources only; no training-memory headlines; no invented dates.`);
@@ -276,9 +379,8 @@ function buildEntryMonitorPrompt(
 }
 
 /**
- * Near support + RSI oversold from ONE saved bulk scan.
+ * Merged Monitor board: Near support + RSI oversold + Near 20 SMA (top 8 each, deduped).
  * Home load = GET snapshot only. POST only when user clicks Run.
- * Entry monitor prompt = Lists A/B/C (support + watch/plan + RSI) ±30d research.
  */
 export default function HomeMonitorBoard({
   universe,
@@ -302,6 +404,8 @@ export default function HomeMonitorBoard({
   for (const c of trackedUniverse) {
     if (c.symbol) priceBySym.set(c.symbol.toUpperCase(), c.currentPrice ?? null);
   }
+
+  const merged = useMemo(() => mergeMonitorHits(snap), [snap]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -337,21 +441,35 @@ export default function HomeMonitorBoard({
     }
   };
 
+  const hasAnyList =
+    (snap?.nearSupport?.length || 0) +
+      (snap?.rsiOversold?.length || 0) +
+      (snap?.nearSma20?.length || 0) +
+      watchPlanCoins.length >
+    0;
+
+  const nSupport = snap?.nearSupport?.length || 0;
+  const nRsi = snap?.rsiOversold?.length || 0;
+  const nSma = snap?.nearSma20?.length || 0;
+
   return (
     <section className="mb-6 rounded-xl border border-indigo-100 bg-white p-4 shadow-sm space-y-3">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
           <h2 className="text-base font-extrabold text-indigo-950">Monitor board</h2>
           <p className="text-[11px] text-slate-500 max-w-xl">
-            Near 30d support · RSI oversold — one bulk scan, saved for reference.{" "}
-            <span className="font-semibold">Entry monitor prompt</span> covers support + Watch/plan (
-            {watchPlanCoins.length}) + RSI (past/present/next ~30d news). Home does not re-scan every
-            visit. Compare <span className="font-semibold">price at scan</span> vs live price below.
+            Top 8 each: <span className="font-semibold">30d support</span>,{" "}
+            <span className="font-semibold">RSI oversold</span>,{" "}
+            <span className="font-semibold">near 20 SMA cross</span> — then{" "}
+            <span className="font-semibold">merged / deduped</span> (up to ~24 unique). Shared coins
+            show multiple labels. One bulk scan, saved for reference. Home does not re-scan every
+            visit.
           </p>
           {snap?.scannedAt && (
             <p className="mt-1 text-[11px] font-bold text-indigo-800">
               Last run: {snap.scannedAtManila || new Date(snap.scannedAt).toLocaleString()} ·{" "}
-              {snap.coinCount} coins
+              {snap.coinCount} coins scanned · lists {nSupport}+{nRsi}+{nSma} →{" "}
+              {merged.length} unique
             </p>
           )}
           {!snap && !loading && (
@@ -359,17 +477,29 @@ export default function HomeMonitorBoard({
               No saved run yet — click Run monitor scan once.
             </p>
           )}
+          {snap && !Array.isArray(snap.nearSma20) && (
+            <p className="mt-1 text-[11px] font-semibold text-amber-800">
+              Snapshot was saved by an older server build (no 20 SMA field). Deploy latest{" "}
+              <code className="text-[10px]">homeMonitorScan.ts</code> then run scan again.
+            </p>
+          )}
+          {snap && Array.isArray(snap.nearSma20) && snap.nearSma20.length === 0 && (
+            <p className="mt-1 text-[11px] text-slate-600">
+              Near 20 SMA list is empty this run (no coin inside the approach band). Support / RSI
+              still apply.
+            </p>
+          )}
         </div>
         <div className="flex flex-wrap gap-1.5">
           <button
             type="button"
-            disabled={
-              !(snap?.nearSupport?.length || snap?.rsiOversold?.length || watchPlanCoins.length)
-            }
+            disabled={!hasAnyList}
             onClick={async () => {
               const text = buildEntryMonitorPrompt(
+                merged,
                 snap?.nearSupport || [],
                 snap?.rsiOversold || [],
+                snap?.nearSma20 || [],
                 watchPlanCoins
               );
               try {
@@ -381,7 +511,7 @@ export default function HomeMonitorBoard({
               }
             }}
             className="rounded-md border border-rose-400 bg-rose-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-rose-700 disabled:opacity-50"
-            title="Past 30d + next 30d research for Near support, Watch/plan, RSI oversold"
+            title="Research prompt for merged board + Watch/plan"
           >
             {promptCopied ? "✅ Copied" : "📋 Entry monitor prompt"}
           </button>
@@ -396,25 +526,45 @@ export default function HomeMonitorBoard({
         </div>
       </div>
 
+      {/* Legend */}
+      <div className="flex flex-wrap gap-1.5 text-[10px]">
+        {(Object.keys(TAG_META) as MonitorTag[]).map((t) => (
+          <span
+            key={t}
+            className={`rounded border px-1.5 py-0.5 font-bold uppercase ${TAG_META[t].className}`}
+          >
+            {TAG_META[t].label}
+          </span>
+        ))}
+        <span className="self-center text-slate-500">· multi-label = same coin hit 2–3 lists</span>
+      </div>
+
       {error && <p className="text-xs text-rose-600">{error}</p>}
       {loading && <p className="text-xs text-slate-500">Loading last snapshot…</p>}
 
       {!loading && (
-        <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-          <Section
-            title="Near 30-day support · top 8"
-            subtitle="Discount zone vs 30d range at last scan"
-            hits={snap?.nearSupport || []}
-            priceBySym={priceBySym}
-            empty="None in snapshot — run scan."
-          />
-          <Section
-            title="RSI oversold · top 8"
-            subtitle="RSI-14 ≤ 40 at last scan"
-            hits={snap?.rsiOversold || []}
-            priceBySym={priceBySym}
-            empty="None in snapshot — run scan."
-          />
+        <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3 space-y-2">
+          <div>
+            <h3 className="text-sm font-extrabold text-slate-900">
+              Merged watchlist · {merged.length} coin{merged.length === 1 ? "" : "s"}
+            </h3>
+            <p className="text-[11px] text-slate-500">
+              Deduped from three top-8 source lists. Scan → now path on each card.
+            </p>
+          </div>
+          {merged.length === 0 ? (
+            <p className="text-xs text-slate-500 py-2">None in snapshot — run scan.</p>
+          ) : (
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-3">
+              {merged.map((h) => (
+                <HitRow
+                  key={h.symbol}
+                  hit={h}
+                  nowPrice={priceBySym.get(h.symbol.toUpperCase()) ?? null}
+                />
+              ))}
+            </div>
+          )}
         </div>
       )}
     </section>

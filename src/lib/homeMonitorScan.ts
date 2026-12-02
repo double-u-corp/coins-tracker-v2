@@ -1,5 +1,6 @@
 /**
- * One bulk scan for Home: Near 30d support · RSI oversold (fast pump removed — weekly Timing covers momentum).
+ * One bulk scan for Home Monitor board:
+ * Near 30d support · RSI oversold · Near 20 SMA cross — top 8 each, then UI merges/dedupes.
  * Results stored in CatalystLog — Home loads snapshot (1 read) unless user re-runs.
  */
 import prisma from "@/lib/prisma";
@@ -14,6 +15,8 @@ export const HOME_MONITOR_CATEGORY = "HomeMonitor";
 
 const SKIP = new Set(["BTCPHP", "BTC", "ETHPHP", "ETH", "XAUTPHP", "XAUT"]);
 const DAYS = 100;
+
+export type MonitorTag = "support" | "rsi" | "sma20";
 
 export type MonitorHitBase = {
   symbol: string;
@@ -40,6 +43,12 @@ export type RsiOversoldHit = MonitorHitBase & {
   sma20: number | null;
 };
 
+/** Price near / touching 20 SMA — possible cross (prefer from below or fresh touch). */
+export type NearSma20Hit = MonitorHitBase & {
+  sma20: number;
+  distPct: number;
+};
+
 export type HomeMonitorSnapshot = {
   scannedAt: string; // ISO
   scannedAtManila?: string;
@@ -47,6 +56,8 @@ export type HomeMonitorSnapshot = {
   nearSupport: NearSupportHit[];
   fastPump: FastPumpHit[];
   rsiOversold: RsiOversoldHit[];
+  /** Top 8 near/touching 20 SMA (added for merged board). */
+  nearSma20?: NearSma20Hit[];
 };
 
 function manilaLabel(d = new Date()): string {
@@ -60,7 +71,6 @@ function manilaLabel(d = new Date()): string {
 function toDailyPoints(
   rows: { price: number; createdAt: Date }[]
 ): ChartPoint[] {
-  // One bar per Manila calendar day: high/low/close from prints
   const byDay = new Map<
     string,
     { high: number; low: number; close: number; period: string }
@@ -105,12 +115,10 @@ function scoreNearSupport(points: ChartPoint[]): Omit<NearSupportHit, "symbol" |
   if (range / support < 0.002) return null;
   const position = (price - support) / range;
   const positionPct = position * 100;
-  // Near floor: lower third or below prior support
   if (position > 0.33 && position >= 0) return null;
   let detail: string;
   if (position < 0) detail = `Below prior support (${Math.abs(positionPct).toFixed(0)}% under)`;
   else detail = `Near range support (${positionPct.toFixed(0)}% of 30d range)`;
-  // Prefer closer to floor
   const score = position < 0 ? 100 + Math.abs(positionPct) : 33 - positionPct;
   return {
     priceAtScan: price,
@@ -183,6 +191,60 @@ function scoreRsi(points: ChartPoint[]): Omit<RsiOversoldHit, "symbol" | "name">
   return { priceAtScan: price, rsi, sma20, detail, score };
 }
 
+/**
+ * Near / touch 20 SMA for possible crossover watch.
+ * Band (daily closes): up to ~8% below SMA, or ≤ ~2% above (fresh touch / just crossed).
+ * Wider than a pure "touch" so oversold / support names still surface when approaching SMA.
+ * Prefer flat-to-rising; de-prioritize already extended above without a fresh cross.
+ */
+function scoreNearSma20(points: ChartPoint[]): Omit<NearSma20Hit, "symbol" | "name"> | null {
+  if (points.length < 20) return null;
+  const i = points.length - 1;
+  const price = points[i].close ?? points[i].high;
+  const sma20 = calculateSMAAt(points, 20, 0);
+  if (sma20 == null || !(sma20 > 0) || !(price > 0)) return null;
+
+  const distPct = ((price - sma20) / sma20) * 100;
+  // Outside approach band
+  if (distPct < -8 || distPct > 2) return null;
+
+  const prev = points[Math.max(0, i - 1)].close ?? points[Math.max(0, i - 1)].high;
+  const rising = prev > 0 && price >= prev * 0.997;
+
+  let freshFromBelow = distPct <= 0.2;
+  if (distPct > 0) {
+    const s1 = calculateSMAAt(points, 20, 1);
+    if (s1 != null && prev > 0 && prev <= s1) freshFromBelow = true;
+  }
+  // Parked above SMA without a recent cross → skip
+  if (distPct > 0.8 && !freshFromBelow) return null;
+
+  const absDist = Math.abs(distPct);
+  // Closer to the line scores higher (max when ~0%)
+  let score = Math.max(0, 8 - absDist) * 10;
+  if (rising) score += 5;
+  if (distPct >= -1.5 && distPct <= 1) score += 12; // true near-touch
+  if (freshFromBelow && distPct > 0) score += 8; // just crossed up
+  if (distPct < -5 && !rising) score *= 0.6; // lagging under SMA
+
+  let detail: string;
+  if (distPct < -0.25) {
+    detail = `${Math.abs(distPct).toFixed(1)}% below 20 SMA — approaching cross`;
+  } else if (distPct <= 0.5) {
+    detail = `At / touching 20 SMA (${distPct >= 0 ? "+" : ""}${distPct.toFixed(1)}%)`;
+  } else {
+    detail = `Just above 20 SMA (+${distPct.toFixed(1)}%) — fresh touch zone`;
+  }
+
+  return {
+    priceAtScan: price,
+    sma20,
+    distPct,
+    detail,
+    score,
+  };
+}
+
 export async function loadHomeMonitorSnapshot(): Promise<HomeMonitorSnapshot | null> {
   try {
     const log = await prisma.catalystLog.findUnique({
@@ -191,6 +253,11 @@ export async function loadHomeMonitorSnapshot(): Promise<HomeMonitorSnapshot | n
     if (!log?.response) return null;
     const j = JSON.parse(log.response) as HomeMonitorSnapshot;
     if (!j?.scannedAt) return null;
+    // Normalize older snapshots that pre-date nearSma20
+    if (!Array.isArray(j.nearSma20)) j.nearSma20 = [];
+    if (!Array.isArray(j.nearSupport)) j.nearSupport = [];
+    if (!Array.isArray(j.rsiOversold)) j.rsiOversold = [];
+    if (!Array.isArray(j.fastPump)) j.fastPump = [];
     return j;
   } catch {
     return null;
@@ -229,6 +296,7 @@ export async function runHomeMonitorScan(): Promise<HomeMonitorSnapshot> {
   const near: NearSupportHit[] = [];
   const pump: FastPumpHit[] = [];
   const rsiHits: RsiOversoldHit[] = [];
+  const smaHits: NearSma20Hit[] = [];
 
   for (const c of active) {
     const rows = byCoin.get(c.id) || [];
@@ -240,11 +308,14 @@ export async function runHomeMonitorScan(): Promise<HomeMonitorSnapshot> {
     if (fp) pump.push({ symbol: c.symbol, name, ...fp });
     const rs = scoreRsi(points);
     if (rs) rsiHits.push({ symbol: c.symbol, name, ...rs });
+    const sm = scoreNearSma20(points);
+    if (sm) smaHits.push({ symbol: c.symbol, name, ...sm });
   }
 
   near.sort((a, b) => b.score - a.score);
   pump.sort((a, b) => b.score - a.score);
   rsiHits.sort((a, b) => b.score - a.score);
+  smaHits.sort((a, b) => b.score - a.score);
 
   const now = new Date();
   const snapshot: HomeMonitorSnapshot = {
@@ -254,6 +325,7 @@ export async function runHomeMonitorScan(): Promise<HomeMonitorSnapshot> {
     nearSupport: near.slice(0, 8),
     fastPump: [] /* deprecated: weekly Timing soft/hot windows */,
     rsiOversold: rsiHits.slice(0, 8),
+    nearSma20: smaHits.slice(0, 8),
   };
 
   await prisma.catalystLog.upsert({
