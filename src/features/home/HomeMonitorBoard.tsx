@@ -234,13 +234,9 @@ function HitRow({
   );
 }
 
-/** Combined research prompt: merged board lists + Watch/plan. */
+/** Combined research prompt: one deduped coin list (board tags + watch/plan). */
 function buildEntryMonitorPrompt(
   merged: MergedHit[],
-  near: MonitorHitBase[],
-  rsi: MonitorHitBase[],
-  sma20: MonitorHitBase[],
-  longBias: MonitorHitBase[],
   watchPlan: CoinPx[]
 ): string {
   const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Manila" });
@@ -258,116 +254,64 @@ function buildEntryMonitorPrompt(
     `Windows: **past ~30 days**, **present / ~72h**, and **next ~30 days**. Security incidents: last ~90 days if still relevant.`
   );
   lines.push(
-    `Do **not** recommend buy, sell, hold, add, average down, or size. Do **not** rank for entry. Lists are only which tickers to research.`
-  );
-  lines.push(``);
-  lines.push(
-    `## Research priority (app labels — not buy signals): S core · A priority alts · B conditional · C low/pause`
-  );
-  lines.push(
-    `When many names compete, prefer researching **A/S** first if a technical setup exists. Never force a buy.`
+    `Do **not** recommend buy, sell, hold, add, average down, or size. Do **not** rank for entry. The list is only which tickers to research.`
   );
   lines.push(``);
 
+  // Dedup: monitor board hits first, then watch/plan-only names
+  type Row = {
+    symbol: string;
+    name: string;
+    tags: string[];
+    detail: string;
+  };
+  const bySym = new Map<string, Row>();
+
+  for (const h of merged) {
+    const sym = (h.symbol || "").toUpperCase();
+    if (!sym) continue;
+    const base = h.name || sym.replace(/PHP$/i, "");
+    const tags = h.tags.map((tg) => TAG_META[tg].label);
+    bySym.set(sym, {
+      symbol: sym,
+      name: base,
+      tags,
+      detail: h.detail || "monitor",
+    });
+  }
+
+  for (const c of watchPlan) {
+    if (!c || !String(c.symbol || "").trim()) continue;
+    const sym = String(c.symbol).toUpperCase();
+    const base = (c.name && String(c.name).trim()) || sym.replace(/PHP$/i, "");
+    const prev = bySym.get(sym);
+    if (prev) {
+      if (!prev.tags.includes("Watch / plan")) prev.tags.push("Watch / plan");
+    } else {
+      bySym.set(sym, {
+        symbol: sym,
+        name: base,
+        tags: ["Watch / plan"],
+        detail: "watch / plan to buy · not held",
+      });
+    }
+  }
+
+  const rows = [...bySym.values()].sort((a, b) => a.name.localeCompare(b.name));
+
+  lines.push(`## Coins to research (deduped)`);
   lines.push(
-    `## Merged monitor board (unique coins · tags: 30d support / RSI oversold / Near 20 SMA / Spot LONG)`
+    `Tags are app labels only (30d support / RSI oversold / Near 20 SMA / LONG / Watch·plan) — not buy signals.`
   );
-  if (!merged.length) lines.push(`(none in merged board right now)`);
-  else {
-    const sorted = [...merged].sort((a, b) =>
-      compareByTier(a.symbol, b.symbol, a.name, b.name)
-    );
-    sorted.forEach((h, i) => {
-      const base = h.name || h.symbol.replace(/PHP$/i, "");
-      const tier = getCoinTier(h.symbol);
-      const tags = h.tags.map((t) => TAG_META[t].label).join(" + ");
+  if (!rows.length) {
+    lines.push(`(none loaded — run Monitor board scan or flag Monitor=yes on Manage)`);
+  } else {
+    rows.forEach((r, i) => {
+      const tagStr = r.tags.length ? ` · [${r.tags.join(" + ")}]` : "";
       lines.push(
-        `${i + 1}. **${base}** (\`${h.symbol}\`) · tier ${tier} · [${tags}] — ${h.detail || "monitor"}`
+        `${i + 1}. **${r.name}** (\`${r.symbol}\`)${tagStr} — ${r.detail}`
       );
     });
-  }
-  lines.push(``);
-
-  lines.push(`## List A — Near 30-day support · top 8 (source list)`);
-  if (!near.length) lines.push(`(none in list right now)`);
-  else {
-    [...near]
-      .sort((a, b) => compareByTier(a.symbol, b.symbol, a.name, b.name))
-      .forEach((h, i) => {
-        const base = h.name || h.symbol.replace(/PHP$/i, "");
-        lines.push(
-          `${i + 1}. **${base}** (\`${h.symbol}\`) · tier ${getCoinTier(h.symbol)} — ${h.detail || "near support"}`
-        );
-      });
-  }
-  lines.push(``);
-
-  lines.push(`## List B — Watch / plan · not held`);
-  const plan = watchPlan
-    .filter((c) => c && String(c.symbol || "").trim())
-    .sort((a, b) =>
-      compareByTier(String(a.symbol), String(b.symbol), a.name, b.name)
-    );
-  if (!plan.length) {
-    lines.push(
-      `(none on watch/plan right now — flag Monitor=yes on Manage for coins you plan to buy)`
-    );
-  } else {
-    plan.forEach((c, i) => {
-      const sym = String(c.symbol).toUpperCase();
-      const base = (c.name && String(c.name).trim()) || sym.replace(/PHP$/i, "");
-      const tier = getCoinTier(sym);
-      const px =
-        c.currentPrice != null && Number(c.currentPrice) > 0
-          ? ` · ~${Number(c.currentPrice)}`
-          : "";
-      lines.push(`${i + 1}. **${base}** (\`${sym}\`) · tier ${tier}${px}`);
-    });
-  }
-  lines.push(``);
-
-  lines.push(`## List C — RSI oversold · top 8 (source list)`);
-  if (!rsi.length) lines.push(`(none loaded)`);
-  else {
-    [...rsi]
-      .sort((a, b) => compareByTier(a.symbol, b.symbol, a.name, b.name))
-      .forEach((r, i) => {
-        const sym = (r.symbol || "").toUpperCase();
-        const base = r.name || sym.replace(/PHP$/i, "");
-        lines.push(
-          `${i + 1}. **${base}** (\`${sym}\`) · tier ${getCoinTier(sym)} — ${r.detail || "RSI oversold"}`
-        );
-      });
-  }
-  lines.push(``);
-
-  lines.push(`## List D — Near / touch 20 SMA · top 8 (source list)`);
-  if (!sma20.length) lines.push(`(none loaded)`);
-  else {
-    [...sma20]
-      .sort((a, b) => compareByTier(a.symbol, b.symbol, a.name, b.name))
-      .forEach((r, i) => {
-        const sym = (r.symbol || "").toUpperCase();
-        const base = r.name || sym.replace(/PHP$/i, "");
-        lines.push(
-          `${i + 1}. **${base}** (\`${sym}\`) · tier ${getCoinTier(sym)} — ${r.detail || "near 20 SMA"}`
-        );
-      });
-  }
-  lines.push(``);
-
-  lines.push(`## List E — Spot LONG / STRONG LONG · top 8 (same confluence as Spot page)`);
-  if (!longBias.length) lines.push(`(none loaded)`);
-  else {
-    [...longBias]
-      .sort((a, b) => compareByTier(a.symbol, b.symbol, a.name, b.name))
-      .forEach((r, i) => {
-        const sym = (r.symbol || "").toUpperCase();
-        const base = r.name || sym.replace(/PHP$/i, "");
-        lines.push(
-          `${i + 1}. **${base}** (\`${sym}\`) · tier ${getCoinTier(sym)} — ${r.detail || "LONG"}`
-        );
-      });
   }
   lines.push(``);
 
@@ -538,14 +482,7 @@ export default function HomeMonitorBoard({
             type="button"
             disabled={!hasAnyList}
             onClick={async () => {
-              const text = buildEntryMonitorPrompt(
-                merged,
-                snap?.nearSupport || [],
-                snap?.rsiOversold || [],
-                snap?.nearSma20 || [],
-                snap?.longBias || [],
-                watchPlanCoins
-              );
+              const text = buildEntryMonitorPrompt(merged, watchPlanCoins);
               try {
                 await navigator.clipboard.writeText(text);
                 setPromptCopied(true);

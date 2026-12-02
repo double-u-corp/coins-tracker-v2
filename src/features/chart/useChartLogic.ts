@@ -35,14 +35,13 @@ export interface CoinOption {
   currentPrice?: number | null;
 }
 
-export type ChartRange = "1m" | "3m" | "6m" | "1y" | "3y";
+export type ChartRange = "1m" | "3m" | "6m" | "1y";
 
 const RANGE_MONTHS_MAP: Record<ChartRange, number> = {
   "1m": 1,
   "3m": 3,
   "6m": 6,
   "1y": 12,
-  "3y": 36,
 };
 
 export function useChartLogic() {
@@ -53,7 +52,7 @@ export function useChartLogic() {
   const [allCoins, setAllCoins] = useState<CoinSummary[]>([]);
   const [symbol, setSymbol] = useState("");
   const [hasAppliedInitialSymbol, setHasAppliedInitialSymbol] = useState(false);
-  const [range, setRange] = useState<ChartRange>("1y");
+  const [range, setRange] = useState<ChartRange>("6m");
 
   const [points, setPoints] = useState<ChartPoint[]>([]);
   const [chartLoading, setChartLoading] = useState(false);
