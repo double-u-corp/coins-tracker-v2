@@ -49,6 +49,62 @@ function buildOnHoldNewsPrompt(
   });
 }
 
+/**
+ * Grok (lead developer) only — nearest dated catalysts across the tracked book.
+ * Paste into this Grok chat; not for generic Google / other models.
+ */
+export function buildGrokNearestCatalystPrompt(
+  coins: { symbol: string; name?: string }[]
+): string {
+  const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Manila" });
+  const list =
+    coins.length > 0
+      ? coins
+          .map((c) => {
+            const pair = String(c.symbol || "").toUpperCase();
+            const base = pair.endsWith("PHP") ? pair.slice(0, -3) : pair;
+            const name = (c.name || base).trim();
+            return `- **${base}** (${pair})${name && name !== base ? ` — ${name}` : ""}`;
+          })
+          .join("\n")
+      : "- (no tracked coins loaded — use my full monitored PHP list from context)";
+
+  return [
+    `You are Grok, lead developer of this Philippines PHP **spot-only** coins tracker.`,
+    `Analysis date (Manila): **${today}**.`,
+    ``,
+    `## Task`,
+    `Find **nearest dated catalysts** (next ~30 calendar days) for the tracked coins below.`,
+    `Prefer hardforks, unlocks, governance votes, listings/delistings, claim deadlines, mainnet upgrades.`,
+    `Skip pure price chatter. BTC/ETH/XAUT only if the date is market-moving macro-adjacent and clearly labeled.`,
+    ``,
+    `## Tracked coins (base ticker — search project name, not *PHP)`,
+    list,
+    ``,
+    `## Rules`,
+    `- Neutral. No buy / sell / rank / price targets.`,
+    `- Live search only; no training-memory headlines; no invented dates.`,
+    `- If a coin has nothing dated after search → omit it (do not invent).`,
+    `- Disambiguate tickers (e.g. SPX = SPX6900 meme, not S&P 500; ALGO = Algorand).`,
+    `- Unlocks ≠ automatic dumps; hardforks ≠ automatic pumps.`,
+    ``,
+    `## Output (markdown journal-ready)`,
+    `1. Short intro: which coins got hits vs none verified.`,
+    `2. For each hit, use **exact** Watch date lines so Coin watch dates can parse:`,
+    `   - **Watch date:** YYYY-MM-DD · unlock|delisting|event|integration|listing|hardfork · BASE short detail`,
+    `3. End with ONLY this fenced block:`,
+    ``,
+    "```markdown",
+    `## Coin research · ${today} (Manila)`,
+    `- **Agent:** Spot Trading Desk AI (Grok)`,
+    `- **Prompt:** Home · Grok · nearest catalysts (~30d)`,
+    `- **Coins covered:** (bases with hits only)`,
+    `- **Watch date:** … (repeat each real date)`,
+    `- **Notes:** neutral bullets; no buy/sell`,
+    "```",
+  ].join("\n");
+}
+
 
 
 /**
@@ -1072,6 +1128,7 @@ export default function HomeTable() {
 
   const [directionCopied, setDirectionCopied] = useState(false);
   const [onHoldPromptCopied, setOnHoldPromptCopied] = useState(false);
+  const [grokCatalystCopied, setGrokCatalystCopied] = useState(false);
   const [manageOpen, setManageOpen] = useState(false);
   const [manageSymbol, setManageSymbol] = useState<string | null>(null);
   const [manageName, setManageName] = useState<string | null>(null);
@@ -2067,10 +2124,10 @@ export default function HomeTable() {
       {/* 2b) Macro watch */}
       <HomeMacroWatch />
 
-      {/* 3) General journal */}
+      {/* 3) General journal + Grok lead-dev catalyst prompt */}
       <div className="mt-8 rounded-lg border border-gray-200 bg-white p-5 shadow-sm">
-        <div className="mb-4 flex items-center justify-between border-b border-gray-100 pb-3">
-          <div>
+        <div className="mb-4 flex flex-wrap items-start justify-between gap-3 border-b border-gray-100 pb-3">
+          <div className="min-w-0 flex-1">
             <h3 className="text-base font-semibold text-gray-900">
               🌍 General Market Journal &amp; Notes
             </h3>
@@ -2079,6 +2136,44 @@ export default function HomeTable() {
             </p>
           </div>
         </div>
+
+        <div className="mb-4 rounded-lg border border-violet-200 bg-violet-50/80 px-3 py-3">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-bold text-violet-950">
+                Grok · nearest catalysts (lead developer)
+              </p>
+              <p className="mt-0.5 text-[11px] leading-snug text-violet-900/80">
+                Paste into <strong>this Grok chat</strong> only — not Google / other models.
+                Asks for dated unlocks, hardforks, votes next ~30d across tracked coins, with
+                journal-ready <code className="text-[10px]">Watch date</code> lines.
+              </p>
+            </div>
+            <button
+              type="button"
+              className="shrink-0 rounded-md border border-violet-300 bg-white px-3 py-1.5 text-[11px] font-bold text-violet-900 shadow-sm hover:bg-violet-100 disabled:opacity-50"
+              disabled={grokCatalystCopied}
+              onClick={async () => {
+                const tracked = (allCoins || []).filter(
+                  (c) => (c as { trackingEnabled?: boolean }).trackingEnabled !== false
+                );
+                const text = buildGrokNearestCatalystPrompt(
+                  tracked.map((c) => ({ symbol: c.symbol, name: c.name }))
+                );
+                try {
+                  await navigator.clipboard.writeText(text);
+                  setGrokCatalystCopied(true);
+                  window.setTimeout(() => setGrokCatalystCopied(false), 2500);
+                } catch {
+                  /* ignore */
+                }
+              }}
+            >
+              {grokCatalystCopied ? "✅ Copied" : "📋 Copy Grok catalyst prompt"}
+            </button>
+          </div>
+        </div>
+
         <JournalSidebar
           entries={(journalEntries || []).filter(
             (e) =>

@@ -90,6 +90,7 @@ function formatAssetLabel(symbol: string): { base: string; pair: string; label: 
     ICP: "Internet Computer (ICP) — DFINITY L1 blockchain crypto token, not ICP blood test / intracranial pressure",
     AVAX: "Avalanche (AVAX) — L1 blockchain crypto token / AVAXPHP pair, not the English word “avalanche” alone",
     APT: "Aptos (APT) — L1 blockchain crypto token / APTPHP pair, not apartment / generic APT abbreviation",
+    ALGO: "Algorand (ALGO) — L1 blockchain crypto token / ALGOPHP pair, not a generic algorithm acronym",
     SKY: "Sky protocol (MakerDAO-related)",
     TRUMP: "TRUMP meme coin on Solana — not the person as a news topic alone",
     SOL: "Solana",

@@ -41,6 +41,7 @@ const CMC_FALLBACK_BASES = new Set([
   "ICP",
   "AVAX", // Avalanche — CMC USD→PHP if Coins.ph AVAXPHP missing/unreliable
   "APT", // Aptos — CMC USD→PHP if Coins.ph APTPHP missing/unreliable
+  "ALGO", // Algorand — CMC USD→PHP if Coins.ph ALGOPHP missing/unreliable
 ]);
 
 async function fetchUsdToPhpRate(): Promise<number> {
