@@ -22,7 +22,7 @@ type RangeHit = {
 
 type DailyPtFull = DailyPt & { high?: number; low?: number };
 
-/** Agent prompt: rank top near-support coins for spot entry monitoring. */
+/** Agent prompt: one deduped coin list — no List A/B/C, no S·A·B·C tier priority. */
 function buildNearSupportEntryPrompt(
   hits: RangeHit[],
   watchPlan: { symbol: string; name: string; currentPrice?: number | null }[] = [],
@@ -44,45 +44,76 @@ function buildNearSupportEntryPrompt(
     `Windows: **past ~30 days**, **present / ~72h**, and **next ~30 days**. Security incidents: last ~90 days if still relevant.`
   );
   lines.push(
-    `Do **not** recommend buy, sell, hold, add, average down, or size. Do **not** rank for entry. Lists are only which tickers to research.`
+    `Do **not** recommend buy, sell, hold, add, average down, or size. Do **not** rank for entry. The list is only which tickers to research.`
   );
   lines.push(``);
-  lines.push(`## List A — Near 30-day support · top 8 (app context only)`);
-  if (hits.length === 0) {
-    lines.push(`(none in list right now)`);
-  } else {
-    hits.forEach((h, i) => {
-      const base = h.name || h.symbol.replace(/PHP$/i, "");
-      lines.push(
-        `${i + 1}. **${base}** (\`${h.symbol}\`) — price ${h.price} · ~${h.positionPct.toFixed(1)}% of 30d range`
-      );
+
+  type Row = { symbol: string; name: string; tags: string[]; detail: string };
+  const bySym = new Map<string, Row>();
+
+  for (const h of hits) {
+    const sym = (h.symbol || "").toUpperCase();
+    if (!sym) continue;
+    const base = h.name || sym.replace(/PHP$/i, "");
+    bySym.set(sym, {
+      symbol: sym,
+      name: base,
+      tags: ["Near 30d support"],
+      detail: `price ${h.price} · ~${h.positionPct.toFixed(1)}% of 30d range`,
     });
   }
-  lines.push(``);
-  lines.push(`## List B — Watch / plan · not held`);
-  const planAll = watchPlan.filter((c) => c.symbol);
-  if (planAll.length === 0) {
-    lines.push(`(none on watch/plan right now)`);
-  } else {
-    planAll.forEach((c, i) => {
-      const sym = c.symbol.toUpperCase();
-      const base = c.name || sym.replace(/PHP$/i, "");
-      lines.push(`${i + 1}. **${base}** (\`${sym}\`)`);
-    });
+
+  for (const r of rsiOversold) {
+    const sym = (r.symbol || "").toUpperCase();
+    if (!sym) continue;
+    const base = r.name || sym.replace(/PHP$/i, "");
+    const rsi =
+      r.rsi != null && Number.isFinite(Number(r.rsi))
+        ? `RSI ~${Number(r.rsi).toFixed(1)}`
+        : "RSI n/a";
+    const prev = bySym.get(sym);
+    if (prev) {
+      if (!prev.tags.includes("RSI oversold")) prev.tags.push("RSI oversold");
+      if (!prev.detail.includes("RSI")) prev.detail = `${prev.detail} · ${rsi}`;
+    } else {
+      bySym.set(sym, {
+        symbol: sym,
+        name: base,
+        tags: ["RSI oversold"],
+        detail: rsi,
+      });
+    }
   }
-  lines.push(``);
-  lines.push(`## List C — RSI oversold (app context only)`);
-  if (!rsiOversold.length) {
+
+  for (const c of watchPlan) {
+    if (!c || !String(c.symbol || "").trim()) continue;
+    const sym = String(c.symbol).toUpperCase();
+    const base = (c.name && String(c.name).trim()) || sym.replace(/PHP$/i, "");
+    const prev = bySym.get(sym);
+    if (prev) {
+      if (!prev.tags.includes("Watch / plan")) prev.tags.push("Watch / plan");
+    } else {
+      bySym.set(sym, {
+        symbol: sym,
+        name: base,
+        tags: ["Watch / plan"],
+        detail: "watch / plan to buy · not held",
+      });
+    }
+  }
+
+  const rows = [...bySym.values()].sort((a, b) => a.name.localeCompare(b.name));
+
+  lines.push(`## Coins to research (deduped)`);
+  lines.push(
+    `Tags are app labels only (30d support / RSI / Watch·plan) — not buy signals. No tier priority.`
+  );
+  if (!rows.length) {
     lines.push(`(none loaded)`);
   } else {
-    rsiOversold.forEach((r, i) => {
-      const sym = (r.symbol || "").toUpperCase();
-      const base = r.name || sym.replace(/PHP$/i, "");
-      const rsi =
-        r.rsi != null && Number.isFinite(Number(r.rsi))
-          ? `RSI ~${Number(r.rsi).toFixed(1)}`
-          : "RSI n/a";
-      lines.push(`${i + 1}. **${base}** (\`${sym}\`) — ${rsi}`);
+    rows.forEach((r, i) => {
+      const tagStr = r.tags.length ? ` · [${r.tags.join(" + ")}]` : "";
+      lines.push(`${i + 1}. **${r.name}** (\`${r.symbol}\`)${tagStr} — ${r.detail}`);
     });
   }
   lines.push(``);
