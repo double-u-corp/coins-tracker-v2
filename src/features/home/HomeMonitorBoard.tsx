@@ -22,6 +22,8 @@ type MergedHit = MonitorHitBase & {
   rsi?: number;
   distPct?: number;
   sma20?: number | null;
+  /** Consecutive monitor runs this coin stayed on the board */
+  stayCount?: number;
 };
 
 function pctChange(atScan: number, now: number | null | undefined): number | null {
@@ -63,6 +65,7 @@ function mergeMonitorHits(snap: HomeMonitorSnapshot | null): MergedHit[] {
   ) => {
     const key = h.symbol.toUpperCase();
     const prev = map.get(key);
+    const stay = Math.max(1, h.stayCount ?? 1);
     if (!prev) {
       map.set(key, {
         symbol: h.symbol,
@@ -71,6 +74,7 @@ function mergeMonitorHits(snap: HomeMonitorSnapshot | null): MergedHit[] {
         detail: h.detail,
         score: h.score,
         tags: [tag],
+        stayCount: stay,
         ...extra,
       });
       return;
@@ -85,8 +89,8 @@ function mergeMonitorHits(snap: HomeMonitorSnapshot | null): MergedHit[] {
     if (extra?.rsi != null) prev.rsi = extra.rsi;
     if (extra?.distPct != null) prev.distPct = extra.distPct;
     if (extra?.sma20 != null) prev.sma20 = extra.sma20;
-    // Keep a representative scan price (average of known scans if both differ a lot is overkill)
-    if (h.priceAtScan > 0) prev.priceAtScan = h.priceAtScan;
+    // Never overwrite frozen first-scan price; bump stay to max across lists
+    prev.stayCount = Math.max(prev.stayCount ?? 1, stay);
   };
 
   for (const h of snap.nearSupport || []) {
@@ -154,6 +158,14 @@ function HitRow({
                 {TAG_META[t].label}
               </span>
             ))}
+            {(hit.stayCount ?? 1) >= 2 && (
+              <span
+                className="rounded border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-wide text-slate-700"
+                title="Consecutive monitor runs this coin stayed on the board"
+              >
+                ×{hit.stayCount} runs
+              </span>
+            )}
           </div>
           <p className="mt-1 text-[11px] text-slate-600 leading-snug">{hit.detail}</p>
         </div>
@@ -212,7 +224,10 @@ function HitRow({
 
       <div className="mt-2 flex flex-wrap items-end justify-between gap-2 border-t border-slate-100 pt-2">
         <div className="font-mono text-[11px] text-slate-600">
-          <span className="font-semibold text-slate-500">Scan</span> {formatPhp(scan)}
+          <span className="font-semibold text-slate-500">
+            {(hit.stayCount ?? 1) > 1 ? "First scan" : "Scan"}
+          </span>{" "}
+          {formatPhp(scan)}
           <span className="mx-1 text-slate-300">→</span>
           <span className="font-semibold text-slate-500">Now</span>{" "}
           <span className="font-bold text-slate-900">

@@ -22,9 +22,15 @@ export type MonitorTag = "support" | "rsi" | "sma20" | "long";
 export type MonitorHitBase = {
   symbol: string;
   name: string;
+  /** First price when this coin entered the board streak (frozen while it keeps appearing). */
   priceAtScan: number;
   detail: string;
   score: number;
+  /**
+   * How many consecutive monitor runs this coin has stayed on the board (any tag).
+   * 1 = first appearance this streak; increments only while it remains on successive runs.
+   */
+  stayCount?: number;
 };
 
 export type NearSupportHit = MonitorHitBase & {
@@ -302,7 +308,61 @@ export async function loadHomeMonitorSnapshot(): Promise<HomeMonitorSnapshot | n
   }
 }
 
+/**
+ * From previous snapshot: first-seen scan price + consecutive stay count per symbol
+ * (union of all category lists). Used so re-runs freeze priceAtScan and bump stayCount.
+ */
+function previousBoardStreak(
+  prev: HomeMonitorSnapshot | null
+): Map<string, { priceAtScan: number; stayCount: number }> {
+  const map = new Map<string, { priceAtScan: number; stayCount: number }>();
+  if (!prev) return map;
+  const lists: MonitorHitBase[][] = [
+    prev.nearSupport || [],
+    prev.rsiOversold || [],
+    prev.nearSma20 || [],
+    prev.longBias || [],
+    prev.fastPump || [],
+  ];
+  for (const list of lists) {
+    for (const h of list) {
+      const key = (h.symbol || "").toUpperCase();
+      if (!key || !(h.priceAtScan > 0)) continue;
+      const stay = Math.max(1, h.stayCount ?? 1);
+      const cur = map.get(key);
+      if (!cur) {
+        map.set(key, { priceAtScan: h.priceAtScan, stayCount: stay });
+      } else {
+        // Keep earliest frozen price; take max stay if lists disagree
+        cur.stayCount = Math.max(cur.stayCount, stay);
+      }
+    }
+  }
+  return map;
+}
+
+function applyStreak<T extends MonitorHitBase>(
+  hits: T[],
+  prevMap: Map<string, { priceAtScan: number; stayCount: number }>
+): T[] {
+  return hits.map((h) => {
+    const key = (h.symbol || "").toUpperCase();
+    const prev = prevMap.get(key);
+    if (prev && prev.priceAtScan > 0) {
+      return {
+        ...h,
+        priceAtScan: prev.priceAtScan,
+        stayCount: prev.stayCount + 1,
+      };
+    }
+    return { ...h, stayCount: 1 };
+  });
+}
+
 export async function runHomeMonitorScan(): Promise<HomeMonitorSnapshot> {
+  const prevSnap = await loadHomeMonitorSnapshot();
+  const prevMap = previousBoardStreak(prevSnap);
+
   const cutoff = new Date(Date.now() - DAYS * 24 * 3600_000);
   let coins: { id: number; symbol: string; name: string }[];
   try {
@@ -364,11 +424,12 @@ export async function runHomeMonitorScan(): Promise<HomeMonitorSnapshot> {
     scannedAt: now.toISOString(),
     scannedAtManila: manilaLabel(now),
     coinCount: active.length,
-    nearSupport: near.slice(0, 8),
+    // Preserve first priceAtScan + bump stayCount when coin was on last board
+    nearSupport: applyStreak(near.slice(0, 8), prevMap),
     fastPump: [] /* deprecated: weekly Timing soft/hot windows */,
-    rsiOversold: rsiHits.slice(0, 8),
-    nearSma20: smaHits.slice(0, 8),
-    longBias: longHits.slice(0, 8),
+    rsiOversold: applyStreak(rsiHits.slice(0, 8), prevMap),
+    nearSma20: applyStreak(smaHits.slice(0, 8), prevMap),
+    longBias: applyStreak(longHits.slice(0, 8), prevMap),
   };
 
   await prisma.catalystLog.upsert({
