@@ -1245,15 +1245,31 @@ export default function SwingTimingView() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <p className="text-sm text-gray-600 max-w-2xl">
-            <span className="font-semibold text-slate-800">Monitor when activity tends to happen</span>{" "}
-            (poll slots &amp; weekdays from your 3h Manila data) —{" "}
-            <span className="font-semibold">not</span> a buy/sell signal. Confirm entries on{" "}
+            <span className="font-semibold text-slate-800">One page, three layers that do not mix:</span>
+          </p>
+          <ul className="mt-1.5 max-w-2xl text-[12px] text-slate-600 space-y-1 list-disc list-inside">
+            <li>
+              <span className="font-bold text-indigo-800">A · Live window</span> — rolling last 7/14/28d
+              from your 3h polls (hot slots, weekday lean, detail tables). Only this block follows the
+              window buttons.
+            </li>
+            <li>
+              <span className="font-bold text-sky-800">B · Weekly brief</span> — frozen Monday snapshot
+              (compare 7 vs 14 vs 28, soft book). Updates only when you run{" "}
+              <span className="font-semibold">Full weekly analysis</span>.
+            </li>
+            <li>
+              <span className="font-bold text-amber-800">C · Macro impact</span> — how alts moved after
+              past CPI/NFP/FOMC from Home Macro watch. Independent of A.
+            </li>
+          </ul>
+          <p className="mt-2 text-[11px] text-slate-500 max-w-2xl">
+            All of this is <span className="font-semibold">when to watch</span>, not when to buy. Confirm
+            entries on{" "}
             <Link href="/chart" className="font-semibold text-purple-700 hover:underline">
               Spot
             </Link>
-            . The <span className="font-semibold">7d / 14d / 28d</span> control only the{" "}
-            <span className="font-semibold">Selected activity window</span> below; the Monday brief and
-            macro cards are separate snapshots until you run Full weekly analysis.
+            .
           </p>
           <div className="mt-3 rounded-lg border border-indigo-200 bg-indigo-50/80 p-3 text-[11px] text-indigo-950 shadow-sm">
             <div className="text-xs font-extrabold text-indigo-900 mb-1.5">
@@ -1298,13 +1314,16 @@ export default function SwingTimingView() {
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
             <h2 className="text-sm font-extrabold text-indigo-950">
-              A · Selected activity window
+              A · Live activity window
             </h2>
             <p className="text-[11px] text-indigo-900/80 mt-0.5 max-w-2xl">
-              Rolling last <span className="font-bold">{days} days</span> from now (Manila), not a
-              fixed calendar week. Slot intensity is <span className="font-semibold">relative</span>{" "}
-              to your other poll times — not a guarantee of high market volatility. Direction stats
-              are historical (“often up / often down”), not trade advice.
+              One story for the last <span className="font-bold">{days} days</span> (Manila), from
+              your 3h polls only. Read top → bottom:{" "}
+              <span className="font-semibold">summary cards</span> (hottest/quietest) →{" "}
+              <span className="font-semibold">weekday lean</span> (which days more often up/down) →{" "}
+              <span className="font-semibold">poll tables</span> (same numbers in detail). Changing
+              7d / 14d / 28d only refreshes <span className="font-bold">this</span> block — not B or C.
+              Historical awareness only; confirm bias on Spot.
             </p>
             {refreshedAt && (
               <p className="text-[10px] text-slate-500 mt-1">
@@ -1357,6 +1376,9 @@ export default function SwingTimingView() {
 
       {data && (
         <>
+          <p className="text-[11px] font-bold uppercase tracking-wide text-indigo-800">
+            1 · Snapshot of this window
+          </p>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             {data.hottestSlot && (
               <div className="rounded-lg border border-rose-200 bg-rose-50/60 p-4 shadow-sm">
@@ -1452,77 +1474,16 @@ export default function SwingTimingView() {
             </ul>
           )}
 
-          {/* Buy / sell day patterns */}
-
-          {/* Trade timing alignment — not path-after scorecard */}
-          {(data.fillAlignment || (data.userFills && data.userFills.length > 0)) && (
-            <div className="rounded-xl border-2 border-sky-200 bg-sky-50/30 p-4 shadow-sm space-y-3">
-              <div>
-                <h3 className="text-sm font-extrabold text-slate-900">
-                  Your timing vs the book (Manila · {data.days}d)
-                </h3>
-                <p className="mt-0.5 text-[11px] text-slate-600">
-                  Optional check: did past buys land on historically “often-up” weekdays and sells on
-                  “often-down” days? Awareness only — not a rule to trade by.
-                  Confirm entries on Spot — this is alignment only.
-                </p>
-              </div>
-              {data.fillAlignment && (
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
-                  <div className="rounded-lg border border-emerald-200 bg-white px-2.5 py-2">
-                    <div className="text-slate-500 font-semibold">Buys</div>
-                    <div className="text-lg font-extrabold text-slate-900">{data.fillAlignment.buyCount}</div>
-                    <div className="text-emerald-800">
-                      {data.fillAlignment.buysOnBuyLeanWeekday} on often-up days
-                    </div>
-                  </div>
-                  <div className="rounded-lg border border-rose-200 bg-white px-2.5 py-2">
-                    <div className="text-slate-500 font-semibold">Sells</div>
-                    <div className="text-lg font-extrabold text-slate-900">{data.fillAlignment.sellCount}</div>
-                    <div className="text-rose-800">
-                      {data.fillAlignment.sellsOnSellLeanWeekday} on often-down days
-                    </div>
-                  </div>
-                  <div className="rounded-lg border border-slate-200 bg-white px-2.5 py-2">
-                    <div className="text-slate-500 font-semibold">Buy alignment</div>
-                    <div className="text-lg font-extrabold text-slate-900">
-                      {data.fillAlignment.buyLeanAlignmentPct != null
-                        ? `${data.fillAlignment.buyLeanAlignmentPct}%`
-                        : "—"}
-                    </div>
-                    <div className="text-slate-600">on stronger UP weekdays</div>
-                  </div>
-                  <div className="rounded-lg border border-slate-200 bg-white px-2.5 py-2">
-                    <div className="text-slate-500 font-semibold">Sell alignment</div>
-                    <div className="text-lg font-extrabold text-slate-900">
-                      {data.fillAlignment.sellLeanAlignmentPct != null
-                        ? `${data.fillAlignment.sellLeanAlignmentPct}%`
-                        : "—"}
-                    </div>
-                    <div className="text-slate-600">on softer book days</div>
-                  </div>
-                </div>
-              )}
-              {data.fillAlignment?.takeaways?.length ? (
-                <ul className="text-[12px] text-slate-800 space-y-1 list-disc list-inside">
-                  {data.fillAlignment.takeaways.map((line, i) => (
-                    <li key={i}>{line}</li>
-                  ))}
-                </ul>
-              ) : null}
-            </div>
-          )}
-
           {data.dayFlow && data.dayFlow.length > 0 && (
             <div className="rounded-lg border border-gray-200 bg-white p-4 shadow-sm space-y-4">
               <div>
                 <h2 className="text-sm font-bold text-gray-900">
-                  Historical weekday direction (Manila · {data.days}d)
+                  2 · Weekday lean (same {data.days}d window)
                 </h2>
                 <p className="mt-1 text-[11px] text-gray-500">
-                  From your 3h polls: weekdays that more often finished up vs down in this window,
-                  and which coins matched that pattern. Historical only — not a trade signal. Monitor
-                  only; confirm on Spot.
+                  Continues the cards above: for each Manila weekday, share of 3h prints that finished
+                  up vs down, plus coins that matched. Same data as the “hottest weekday” card —
+                  expanded. Not a buy/sell signal.
                 </p>
               </div>
 
@@ -1732,7 +1693,7 @@ export default function SwingTimingView() {
             <div className="rounded-lg border border-gray-200 bg-white p-4 shadow-sm">
               <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-sm font-bold text-gray-900">
-                  Weekday activity ({data.days} days · Manila)
+                  3 · Weekday |move| bars (same {data.days}d)
                 </h2>
                 <button
                   type="button"
@@ -1743,8 +1704,8 @@ export default function SwingTimingView() {
                 </button>
               </div>
               <p className="text-[11px] text-gray-500 mb-4">
-                |move| by Manila weekday. ↑ / ↓ = average up vs down size; % up = how often price
-                rose into the next print. Use to plan attention — not automatic buys.
+                Same window as section 2, different angle: rank weekdays by average |% move| (noise
+                size), not just up/down share. ↑ / ↓ = avg size when rising/falling.
               </p>
               <div className="space-y-3">
                 {[...data.weekdays]
@@ -1803,7 +1764,7 @@ export default function SwingTimingView() {
           <div className="rounded-lg border border-gray-200 bg-white p-4 shadow-sm">
             <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-sm font-bold text-gray-900">
-                Poll windows ranked by activity ({data.days} days)
+                4 · Poll clock (3h slots · same {data.days}d)
               </h2>
               <button
                 type="button"
@@ -1814,7 +1775,8 @@ export default function SwingTimingView() {
               </button>
             </div>
             <p className="text-[11px] text-gray-500 mb-4">
-              |move| = avg absolute change into this slot. ↑ avg up size · ↓ avg down size · % up = share of rising prints. Watch windows only — not entry signals.
+              Same window as the top cards: which Manila poll times move most between prints. Matches
+              “Highest relative activity” above — full ranking here. Watch windows only, not entries.
             </p>
             <div className="space-y-3">
               {[...data.slots]
@@ -1903,8 +1865,10 @@ export default function SwingTimingView() {
                 <span className="font-semibold text-sky-800/80">(not controlled by 7/14/28)</span>
               </h2>
               <p className="text-[10px] text-sky-900/80">
-                Fixed snapshot until you run <span className="font-semibold">Full weekly analysis</span>.
-                Includes 7 vs 14 vs 28 comparison charts and soft-book notes. Saved for Home Did you know.
+                Connects to A: a <span className="font-semibold">saved</span> compare of 7 vs 14 vs 28
+                (and soft-book notes) so you can see if last week’s live window still matches a longer
+                history. Does <span className="font-semibold">not</span> change when you click 7d/14d/28d
+                on A — only when you run Full weekly analysis. Feeds Home Did you know.
               </p>
               {weeklyBrief && (
                 <p className="text-[10px] text-slate-500 mt-0.5">
@@ -2210,7 +2174,15 @@ export default function SwingTimingView() {
         <div className="rounded-lg border border-amber-200 bg-amber-50/40 p-3 shadow-sm space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h2 className="text-sm font-bold text-amber-950">C · Macro event context <span className="font-semibold text-amber-800/80">(not controlled by 7/14/28)</span></h2>
+              <h2 className="text-sm font-bold text-amber-950">
+                C · Macro event context{" "}
+                <span className="font-semibold text-amber-800/80">(not controlled by 7/14/28)</span>
+              </h2>
+              <p className="text-[10px] text-amber-900/80 mb-2 max-w-2xl">
+                Third layer: after CPI / NFP / FOMC dates from Home Macro watch, how your <span className="font-semibold">alt book</span> moved
+                (BTC/ETH/XAUT excluded). Explains some “why was the book noisy that day” stories — still
+                not a trade signal. Independent of A’s window buttons.
+              </p>
               <p className="text-[10px] text-amber-900/75">
                 Latest meetings only (max 4). Details not kept forever — re-run after next print. Home uses short trivia.
               </p>
