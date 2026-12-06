@@ -1,7 +1,10 @@
 /**
- * Research / monitoring priority for PHP spot (Coins.ph / Maya).
- * NOT buy signals — use when a technical setup already exists (support, RSI, ladder).
+ * Research / monitoring priority for PHP spot (trade list only).
+ * NOT buy signals — use when a technical setup already exists.
  * Pause (trackingEnabled=false) still overrides display in scans.
+ *
+ * Re-rank (Dec 2026): use-case + ~10y relevance + light PQ weight.
+ * S = SOL, LINK, AAVE only. BTC/ETH/XAUT are trend context — not trade tiers.
  */
 
 export type CoinTier = "S" | "A" | "B" | "C";
@@ -18,80 +21,82 @@ export type TierMeta = {
 const TIER_META: Record<CoinTier, Omit<TierMeta, "tier">> = {
   S: {
     label: "S · Core",
-    short: "Majors / gold proxy — always track; market direction anchors",
+    short: "Strongest long-horizon use case on the trade list — always worth research attention",
     rank: 0,
     badgeClass: "bg-amber-100 text-amber-950 border-amber-300",
   },
   A: {
     label: "A · Priority",
-    short: "Solid PHP alts — first in line for entry research when setup appears",
+    short: "Solid multi-year use case — first in line for entry research when a setup appears",
     rank: 1,
     badgeClass: "bg-emerald-100 text-emerald-900 border-emerald-300",
   },
   B: {
     label: "B · Conditional",
-    short: "OK if held or clear setup — pause polling if no bag / no thesis",
+    short: "Real niche but weaker decade proof — OK if held; pause poll if no bag / no thesis",
     rank: 2,
     badgeClass: "bg-sky-100 text-sky-900 border-sky-300",
   },
   C: {
     label: "C · Low / pause",
-    short: "Delist risk, Convert-only noise, or weak PHP priority — do not prioritize buys",
+    short: "Weakest relative use case, meme, or closed — do not prioritize new buys",
     rank: 3,
     badgeClass: "bg-slate-200 text-slate-700 border-slate-400",
   },
 };
 
-/** Base ticker or full PHP symbol → tier (defaults to B if unknown). */
+/**
+ * Base ticker → tier (defaults to B if unknown).
+ * BTC / ETH / XAUT intentionally omitted — price-trend only, not ranked for trades.
+ */
 const BY_BASE: Record<string, CoinTier> = {
-  // S — direction anchors + majors
-  BTC: "S",
-  ETH: "S",
-  XAUT: "S",
-  BNB: "S",
+  // S — trade core (S=3)
   SOL: "S",
+  LINK: "S",
+  AAVE: "S",
 
-  // A — priority alts (PHP-relevant, liquid enough for spot research)
+  // A — priority research when setup exists
+  BNB: "A",
   XRP: "A",
-  ADA: "A",
-  LINK: "A",
-  AAVE: "A",
-  BCH: "A",
-  LTC: "A",
   TRX: "A",
-  SUI: "A",
-  HBAR: "A",
-  XLM: "A",
   UNI: "A",
-  POL: "A",
-  ONDO: "A",
-  NEAR: "A",
-  RENDER: "A",
-  DOT: "A",
-  INJ: "A",
-  ICP: "A", // Internet Computer — CMC fallback if no Coins.ph PHP pair
-  AVAX: "A", // Avalanche — CMC fallback if no reliable AVAXPHP
-  APT: "A", // Aptos L1 — CMC fallback if no reliable APTPHP
-  ALGO: "A", // Algorand L1 — CMC fallback if no reliable ALGOPHP
-  HYPE: "A", // user priority — strong product; still confirm PHP venue depth
+  AVAX: "A",
 
-  // B — conditional (pause if no bag)
-  SHIB: "B",
-  GRAM: "B",
-  BGB: "B",
-  WEMIX: "B",
-  XDC: "B",
-  SKY: "B",
-  VIRTUAL: "B",
-  RON: "B",
-  ENA: "B",
-  XPL: "B",
-  ASTER: "B",
-  TX: "B",
+  // B — conditional / niche / shorter history
+  ADA: "B",
+  SUI: "B",
+  APT: "B",
+  NEAR: "B",
+  HBAR: "B",
+  XLM: "B",
+  POL: "B",
+  ONDO: "B",
+  RENDER: "B",
+  DOT: "B",
+  INJ: "B",
+  ICP: "B",
+  LTC: "B",
+  HYPE: "B",
+  ALGO: "B", // mainnet opt-in PQ helps vs C; product case still not A
 
-  // C — delist / avoid new buys as priority
+  // C — weakest on list / closed
+  BCH: "C",
+  SHIB: "C",
+  ASTER: "C",
   SPX: "C",
   TRUMP: "C",
+  TX: "C",
+
+  // Removed from monitoring (if row still exists) — keep low
+  GRAM: "C",
+  BGB: "C",
+  WEMIX: "C",
+  XDC: "C",
+  SKY: "C",
+  VIRTUAL: "C",
+  RON: "C",
+  ENA: "C",
+  XPL: "C",
 };
 
 export function baseTickerFromSymbol(symbol: string): string {
@@ -101,18 +106,35 @@ export function baseTickerFromSymbol(symbol: string): string {
 }
 
 /**
- * Closed / delisted names — hide from Manage UI by default.
- * Does NOT delete DB coin row, price history, or transactions.
- * Add base tickers here when you retire a symbol from day-to-day management.
+ * Hide from Manage UI by default — does NOT pause 3h polling or delete history.
+ * - TRUMP / TX / SPX: closed or delisted trade names
+ * - BTC / ETH / XAUT: direction anchors only (still polled; not trade-tiered)
+ * Keep trackingEnabled = true on these rows so cron / 3h prices continue.
  */
-const HIDDEN_FROM_MANAGE_BASES = new Set(["TRUMP", "TX", "SPX"]);
+const HIDDEN_FROM_MANAGE_BASES = new Set([
+  "TRUMP",
+  "TX",
+  "SPX",
+  "BTC",
+  "ETH",
+  "XAUT",
+]);
+
+/** Trend context only — never S/A/B/C trade priority. Still monitored for price. */
+const DIRECTION_ONLY_BASES = new Set(["BTC", "ETH", "XAUT"]);
 
 export function isHiddenFromManage(symbolOrBase: string): boolean {
   return HIDDEN_FROM_MANAGE_BASES.has(baseTickerFromSymbol(symbolOrBase));
 }
 
+export function isDirectionOnlyAnchor(symbolOrBase: string): boolean {
+  return DIRECTION_ONLY_BASES.has(baseTickerFromSymbol(symbolOrBase));
+}
+
 export function getCoinTier(symbolOrBase: string): CoinTier {
   const base = baseTickerFromSymbol(symbolOrBase);
+  // Direction anchors are not in BY_BASE trade map; avoid implying A/B priority
+  if (DIRECTION_ONLY_BASES.has(base)) return "C";
   return BY_BASE[base] ?? "B";
 }
 
@@ -120,7 +142,17 @@ export function getTierMeta(tier: CoinTier): TierMeta {
   return { tier, ...TIER_META[tier] };
 }
 
+/** Badge / label for a coin. Direction anchors get a non-trade tier label. */
 export function getCoinTierMeta(symbolOrBase: string): TierMeta {
+  if (isDirectionOnlyAnchor(symbolOrBase)) {
+    return {
+      tier: "C",
+      label: "— · Direction",
+      short: "BTC/ETH/XAUT — price trend only; not ranked for buys; still 3h-polled",
+      rank: 99,
+      badgeClass: "bg-violet-100 text-violet-900 border-violet-300",
+    };
+  }
   return getTierMeta(getCoinTier(symbolOrBase));
 }
 
