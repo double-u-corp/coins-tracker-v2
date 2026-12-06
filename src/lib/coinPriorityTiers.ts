@@ -100,6 +100,17 @@ export function baseTickerFromSymbol(symbol: string): string {
   return s;
 }
 
+/**
+ * Closed / delisted names — hide from Manage UI by default.
+ * Does NOT delete DB coin row, price history, or transactions.
+ * Add base tickers here when you retire a symbol from day-to-day management.
+ */
+const HIDDEN_FROM_MANAGE_BASES = new Set(["TRUMP", "TX", "SPX"]);
+
+export function isHiddenFromManage(symbolOrBase: string): boolean {
+  return HIDDEN_FROM_MANAGE_BASES.has(baseTickerFromSymbol(symbolOrBase));
+}
+
 export function getCoinTier(symbolOrBase: string): CoinTier {
   const base = baseTickerFromSymbol(symbolOrBase);
   return BY_BASE[base] ?? "B";
