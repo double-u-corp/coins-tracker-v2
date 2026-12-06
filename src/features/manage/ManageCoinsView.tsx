@@ -3,11 +3,7 @@ import { useSearchParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import AlertBanner from "@/components/AlertBanner";
 import { formatPhp } from "@/lib/format";
-import {
-  getCoinTierMeta,
-  compareByTier,
-  isHiddenFromManage,
-} from "@/lib/coinPriorityTiers";
+import { getCoinTierMeta, compareByTier } from "@/lib/coinPriorityTiers";
 import { useManageCoinsLogic } from "./useManageCoinsLogic";
 
 function formatRawPrice(value: number): string {
@@ -240,7 +236,7 @@ function MonitoredCoinCard({
               {pendingSymbol === coin.symbol ? "…" : "Resume tracking"}
             </button>
           )}
-          <button
+          {/* <button
             type="button"
             disabled={pendingSymbol === coin.symbol}
             onClick={() => {
@@ -255,7 +251,7 @@ function MonitoredCoinCard({
             className="rounded-md border border-red-200 px-2.5 py-1 text-[11px] font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50"
           >
             {pendingSymbol === coin.symbol ? "…" : "Delete forever"}
-          </button>
+          </button> */}
         </div>
       </div>
 
@@ -423,8 +419,6 @@ export default function ManageCoinsView({
 
   // Mode state for adding coins: "manual" | "browse" | null
   const [activeAddMode, setActiveAddMode] = useState<"manual" | "browse" | null>(null);
-  /** Closed / delisted (TRUMP, TX, SPX, …) hidden unless toggled */
-  const [showArchived, setShowArchived] = useState(false);
 
   // Manual add state
   const [nameOverrides, setNameOverrides] = useState<Record<string, string>>({});
@@ -433,40 +427,18 @@ export default function ManageCoinsView({
   const [manualPrice, setManualPrice] = useState("");
   const [manualFormError, setManualFormError] = useState<string | null>(null);
 
-  const archivedCount = useMemo(
-    () => monitored.filter((c) => isHiddenFromManage(c.symbol)).length,
-    [monitored]
-  );
-
-  // Filter monitored list based on URL coin parameter; S → A → B → C order.
-  // Hardcoded archived symbols stay out of Manage unless "Show closed" is on
-  // (or deep-link focusSymbol matches them).
+  // Filter monitored list based on URL coin parameter; S → A → B → C order
   const filteredMonitored = useMemo(() => {
-    let list = [...monitored];
-    if (!showArchived) {
-      list = list.filter((c) => {
-        if (!isHiddenFromManage(c.symbol)) return true;
-        // Allow focused modal / ?symbol= so you can still open one if needed
-        if (
-          activeCoinFilter &&
-          (c.symbol.toLowerCase() === activeCoinFilter.toLowerCase() ||
-            c.name.toLowerCase() === activeCoinFilter.toLowerCase())
-        ) {
-          return true;
-        }
-        return false;
-      });
-    }
-    if (activeCoinFilter) {
-      list = list.filter(
-        (c) =>
-          c.symbol.toLowerCase() === activeCoinFilter.toLowerCase() ||
-          c.name.toLowerCase() === activeCoinFilter.toLowerCase()
-      );
-    }
+    const list = !activeCoinFilter
+      ? [...monitored]
+      : monitored.filter(
+          (c) =>
+            c.symbol.toLowerCase() === activeCoinFilter.toLowerCase() ||
+            c.name.toLowerCase() === activeCoinFilter.toLowerCase()
+        );
     list.sort((a, b) => compareByTier(a.symbol, b.symbol, a.name, b.name));
     return list;
-  }, [monitored, activeCoinFilter, showArchived]);
+  }, [monitored, activeCoinFilter]);
 
   async function submitManualAdd() {
     setManualFormError(null);
@@ -546,27 +518,10 @@ export default function ManageCoinsView({
       
       {/* Currently Monitored Cards Section */}
       <section>
-        <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+        <div className="flex items-center justify-between mb-4">
           <h2 className="text-lg font-bold text-gray-900">
             {modalMode ? "Targets (high / low)" : "Currently Monitored"}
           </h2>
-          <div className="flex flex-wrap items-center gap-2">
-            {!modalMode && archivedCount > 0 && (
-              <button
-                type="button"
-                onClick={() => setShowArchived((v) => !v)}
-                className={`rounded-md border px-2.5 py-1 text-[11px] font-bold transition-colors ${
-                  showArchived
-                    ? "border-slate-400 bg-slate-200 text-slate-900"
-                    : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
-                }`}
-                title="TRUMP, TX, SPX (and any other closed names in code) — history kept"
-              >
-                {showArchived
-                  ? `Hide closed (${archivedCount})`
-                  : `Show closed (${archivedCount})`}
-              </button>
-            )}
           {activeCoinFilter && !modalMode && (
             <div className="flex items-center gap-2">
               <span className="text-xs bg-brand-50 text-brand-700 px-2.5 py-1 rounded-md font-medium border border-brand-200">
@@ -581,7 +536,6 @@ export default function ManageCoinsView({
               </button>
             </div>
           )}
-          </div>
         </div>
 
         {monitoredLoading ? (
