@@ -379,6 +379,10 @@ export default function HomeMonitorBoard({
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [promptCopied, setPromptCopied] = useState(false);
+  /** Manage-style chip filter: All or one MonitorTag */
+  const [tagFilter, setTagFilter] = useState<MonitorTag | "All">("All");
+  /** Consecutive-run filter: All or exact stayCount (2, 3, 4…) — chip only if any coin has that count */
+  const [stayFilter, setStayFilter] = useState<number | "All">("All");
 
   const trackedUniverse = universe.filter(
     (c) => (c as { trackingEnabled?: boolean }).trackingEnabled !== false
@@ -390,6 +394,47 @@ export default function HomeMonitorBoard({
   }
 
   const merged = useMemo(() => mergeMonitorHits(snap), [snap]);
+
+  /** Distinct stay counts ≥ 2 that exist in this snapshot (sorted). */
+  const stayLevels = useMemo(() => {
+    const set = new Set<number>();
+    for (const h of merged) {
+      const n = Math.max(1, h.stayCount ?? 1);
+      if (n >= 2) set.add(n);
+    }
+    return [...set].sort((a, b) => a - b);
+  }, [merged]);
+
+  // Drop stay filter if that level vanished after a re-scan
+  useEffect(() => {
+    if (stayFilter !== "All" && !stayLevels.includes(stayFilter)) {
+      setStayFilter("All");
+    }
+  }, [stayLevels, stayFilter]);
+
+  const tagCount = useCallback(
+    (t: MonitorTag | "All") => {
+      if (t === "All") return merged.length;
+      return merged.filter((h) => h.tags.includes(t)).length;
+    },
+    [merged]
+  );
+
+  const stayCountAt = useCallback(
+    (n: number) => merged.filter((h) => Math.max(1, h.stayCount ?? 1) === n).length,
+    [merged]
+  );
+
+  const filtered = useMemo(() => {
+    let list = merged;
+    if (tagFilter !== "All") {
+      list = list.filter((h) => h.tags.includes(tagFilter));
+    }
+    if (stayFilter !== "All") {
+      list = list.filter((h) => Math.max(1, h.stayCount ?? 1) === stayFilter);
+    }
+    return list;
+  }, [merged, tagFilter, stayFilter]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -522,18 +567,112 @@ export default function HomeMonitorBoard({
         </div>
       </div>
 
-      {/* Legend */}
-      <div className="flex flex-wrap gap-1.5 text-[10px]">
-        {(Object.keys(TAG_META) as MonitorTag[]).map((t) => (
-          <span
-            key={t}
-            className={`rounded border px-1.5 py-0.5 font-bold uppercase ${TAG_META[t].className}`}
+      {/* Tag filter chips — same pattern as Manage tier bar */}
+      {merged.length > 0 && (
+        <div
+          role="group"
+          aria-label="Filter monitor board by tag"
+          className="flex flex-wrap items-center gap-1.5"
+        >
+          <span className="mr-0.5 text-[11px] font-semibold text-slate-500">Filter</span>
+          <button
+            type="button"
+            aria-pressed={tagFilter === "All"}
+            onClick={() => setTagFilter("All")}
+            className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+              tagFilter === "All"
+                ? "border-indigo-600 bg-indigo-600 text-white"
+                : "border-gray-300 bg-white text-gray-700 hover:bg-gray-50"
+            }`}
           >
-            {TAG_META[t].label}
+            All <span className="opacity-70">{tagCount("All")}</span>
+          </button>
+          {(Object.keys(TAG_META) as MonitorTag[]).map((t) => {
+            const active = tagFilter === t;
+            const count = tagCount(t);
+            return (
+              <button
+                type="button"
+                key={t}
+                aria-pressed={active}
+                disabled={count === 0}
+                onClick={() => setTagFilter(active ? "All" : t)}
+                title={
+                  count === 0
+                    ? `No coins with ${TAG_META[t].label} this run`
+                    : `Show only ${TAG_META[t].label}`
+                }
+                className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 disabled:cursor-not-allowed disabled:opacity-40 ${
+                  active
+                    ? TAG_META[t].className + " ring-1 ring-offset-1 ring-slate-400"
+                    : `${TAG_META[t].className} opacity-80 hover:opacity-100`
+                }`}
+              >
+                {TAG_META[t].label} <span className="opacity-70">{count}</span>
+              </button>
+            );
+          })}
+          {(tagFilter !== "All" || stayFilter !== "All") && (
+            <button
+              type="button"
+              onClick={() => {
+                setTagFilter("All");
+                setStayFilter("All");
+              }}
+              className="ml-1 text-[11px] text-gray-500 underline hover:text-gray-800"
+            >
+              Clear filters
+            </button>
+          )}
+          <span className="w-full sm:w-auto self-center text-[10px] text-slate-500">
+            Multi-label coins stay visible under every matching tag. Entry monitor prompt always uses
+            the full board.
           </span>
-        ))}
-        <span className="self-center text-slate-500">· multi-label = same coin hit 2–3 lists</span>
-      </div>
+        </div>
+      )}
+
+      {/* Stay-count chips — only levels that exist (≥2 runs) */}
+      {stayLevels.length > 0 && (
+        <div
+          role="group"
+          aria-label="Filter monitor board by consecutive runs"
+          className="flex flex-wrap items-center gap-1.5"
+        >
+          <span className="mr-0.5 text-[11px] font-semibold text-slate-500">Runs</span>
+          <button
+            type="button"
+            aria-pressed={stayFilter === "All"}
+            onClick={() => setStayFilter("All")}
+            className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+              stayFilter === "All"
+                ? "border-indigo-600 bg-indigo-600 text-white"
+                : "border-gray-300 bg-white text-gray-700 hover:bg-gray-50"
+            }`}
+          >
+            Any run
+          </button>
+          {stayLevels.map((n) => {
+            const active = stayFilter === n;
+            const count = stayCountAt(n);
+            return (
+              <button
+                type="button"
+                key={n}
+                aria-pressed={active}
+                onClick={() => setStayFilter(active ? "All" : n)}
+                title={`Coins on the board for exactly ${n} consecutive monitor runs`}
+                className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+                  active
+                    ? "border-fuchsia-600 bg-fuchsia-600 text-white"
+                    : "border-fuchsia-200 bg-fuchsia-50 text-fuchsia-900 hover:bg-fuchsia-100"
+                }`}
+              >
+                ×{n} run{n === 1 ? "" : "s"} <span className="opacity-70">{count}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {error && <p className="text-xs text-rose-600">{error}</p>}
       {loading && <p className="text-xs text-slate-500">Loading last snapshot…</p>}
@@ -542,17 +681,28 @@ export default function HomeMonitorBoard({
         <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3 space-y-2">
           <div>
             <h3 className="text-sm font-extrabold text-slate-900">
-              Merged watchlist · {merged.length} coin{merged.length === 1 ? "" : "s"}
+              {tagFilter === "All" && stayFilter === "All"
+                ? `Merged watchlist · ${merged.length} coin${merged.length === 1 ? "" : "s"}`
+                : [
+                    tagFilter !== "All" ? TAG_META[tagFilter].label : null,
+                    stayFilter !== "All" ? `×${stayFilter} runs` : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ") + ` · ${filtered.length} of ${merged.length}`}
             </h3>
             <p className="text-[11px] text-slate-500">
-              Deduped from three top-8 source lists. Scan → now path on each card.
+              Deduped from support / RSI / 20 SMA / LONG top-8 lists. Scan → now path on each card.
             </p>
           </div>
           {merged.length === 0 ? (
             <p className="text-xs text-slate-500 py-2">None in snapshot — run scan.</p>
+          ) : filtered.length === 0 ? (
+            <p className="text-xs text-slate-500 py-2">
+              No coins match this filter. Clear filters or try another chip.
+            </p>
           ) : (
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-3">
-              {merged.map((h) => (
+              {filtered.map((h) => (
                 <HitRow
                   key={h.symbol}
                   hit={h}

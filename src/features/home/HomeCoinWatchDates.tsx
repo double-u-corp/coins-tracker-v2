@@ -180,32 +180,6 @@ export default function HomeCoinWatchDates({
     }
   };
 
-  const delDateSymbol = async (date: string, symbol: string) => {
-    const day = dayKey(date);
-    const sym = String(symbol || "").toUpperCase();
-    if (!window.confirm(`Delete ${sym} on ${day}?`)) return;
-    setBusy(`${day}-${sym}`);
-    setError(null);
-    try {
-      const r = await fetch(
-        `/api/coin-watch?date=${encodeURIComponent(day)}&symbol=${encodeURIComponent(sym)}`,
-        { method: "DELETE", credentials: "same-origin" }
-      );
-      if (!r.ok) throw new Error(await r.text());
-      setEvents((prev) =>
-        prev.filter(
-          (e) =>
-            !(dayKey(e.date) === day && (e.symbol || "").toUpperCase() === sym)
-        )
-      );
-      await load({ silent: true });
-    } catch (e) {
-      setError((e as Error).message);
-      await load({ silent: true });
-    } finally {
-      setBusy(null);
-    }
-  };
 
   return (
     <div
@@ -351,17 +325,6 @@ export default function HomeCoinWatchDates({
                               >
                                 Spot →
                               </Link>
-                            ) : null}
-                            {ev.symbol ? (
-                              <button
-                                type="button"
-                                disabled={busy === `${date}-${ev.symbol}`}
-                                onClick={() => void delDateSymbol(date, ev.symbol!)}
-                                className="font-bold text-rose-600 hover:underline disabled:opacity-50"
-                                title="Delete all rows for this coin on this date"
-                              >
-                                Del coin
-                              </button>
                             ) : null}
                           </div>
                         </div>
