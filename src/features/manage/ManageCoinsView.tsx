@@ -107,11 +107,21 @@ function CoinDescription({ info }: { info: CoinInfo }) {
 // --- COIN CARD ---
 function MonitoredCoinCard({
   coin,
-  showSpotLink,
+  showActions,
+  busy,
+  deleting,
+  onDelete,
 }: {
   coin: MonitoredCoin;
-  showSpotLink: boolean;
+  /** Spot + Delete buttons (hidden in the Spot modal) */
+  showActions: boolean;
+  /** Any coin is being added/removed right now */
+  busy: boolean;
+  /** This coin is being deleted right now */
+  deleting: boolean;
+  onDelete: (symbol: string) => void | Promise<void>;
 }) {
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
   const trackingOn = coin.trackingEnabled !== false;
   const tierMeta = getCoinTierMeta(coin.symbol);
   const info = getCoinInfo(coin.symbol);
@@ -170,17 +180,63 @@ function MonitoredCoinCard({
         <p className="text-[11px] text-slate-500">No description written for this coin yet.</p>
       )}
 
-      {/* Spot link: bottom-right corner */}
-      {showSpotLink && (
-        <div className="mt-auto flex justify-end pt-3">
-          <Link
-            href={`/chart?symbol=${encodeURIComponent(coin.symbol.toUpperCase())}`}
-            aria-label={`Open ${coin.symbol} on Spot`}
-            className="inline-flex items-center justify-center gap-1 rounded-md border border-blue-200 bg-blue-50 text-blue-800 px-2.5 py-1.5 text-[11px] font-semibold whitespace-nowrap shadow-sm hover:bg-blue-100 transition-colors"
-          >
-            <span aria-hidden>📈</span>
-            <span>Spot</span>
-          </Link>
+      {/* Actions: bottom-right corner (Delete asks to confirm first) */}
+      {showActions && (
+        <div className="mt-auto pt-3">
+          {confirmingDelete ? (
+            <div
+              role="alertdialog"
+              aria-label={`Confirm delete ${coin.symbol}`}
+              className="rounded-lg border border-red-200 bg-red-50 px-3 py-2.5"
+            >
+              <p className="text-[11px] leading-snug text-red-900">
+                <span className="font-semibold">Delete {coin.symbol} permanently?</span> This removes
+                its price history and transactions and can&apos;t be undone.
+              </p>
+              <div className="mt-2 flex justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={() => setConfirmingDelete(false)}
+                  className="rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={async () => {
+                    await onDelete(coin.symbol);
+                    setConfirmingDelete(false);
+                  }}
+                  className="rounded-md border border-red-600 bg-red-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+                >
+                  {deleting ? "Deleting…" : "Yes, delete forever"}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setConfirmingDelete(true)}
+                aria-label={`Delete ${coin.symbol}`}
+                className="inline-flex items-center justify-center gap-1 rounded-md border border-red-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold whitespace-nowrap text-red-700 shadow-sm hover:bg-red-50 disabled:opacity-50 transition-colors"
+              >
+                <span aria-hidden>🗑</span>
+                <span>Delete</span>
+              </button>
+              <Link
+                href={`/chart?symbol=${encodeURIComponent(coin.symbol.toUpperCase())}`}
+                aria-label={`Open ${coin.symbol} on Spot`}
+                className="inline-flex items-center justify-center gap-1 rounded-md border border-blue-200 bg-blue-50 text-blue-800 px-2.5 py-1.5 text-[11px] font-semibold whitespace-nowrap shadow-sm hover:bg-blue-100 transition-colors"
+              >
+                <span aria-hidden>📈</span>
+                <span>Spot</span>
+              </Link>
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -223,6 +279,7 @@ export default function ManageCoinsView({
     pendingSymbol,
     addCoin,
     setStartingPrice,
+    removeCoin,
   } = useManageCoinsLogic();
 
   // Mode state for adding coins: "manual" | "browse" | null
@@ -476,7 +533,14 @@ export default function ManageCoinsView({
             }`}
           >
             {filteredMonitored.map((coin) => (
-              <MonitoredCoinCard key={coin.symbol} coin={coin} showSpotLink={!modalMode} />
+              <MonitoredCoinCard
+                key={coin.symbol}
+                coin={coin}
+                showActions={!modalMode}
+                busy={pendingSymbol !== null}
+                deleting={pendingSymbol === coin.symbol}
+                onDelete={removeCoin}
+              />
             ))}
           </div>
         )}
