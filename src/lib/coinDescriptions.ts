@@ -186,6 +186,16 @@ const INFO_BY_BASE: Record<string, CoinInfo> = {
       { base: "XLM", why: "Stablecoin-rail narrative" },
     ],
   },
+  CRO: {
+    category: "Layer 1",
+    tagline: "Crypto.com Cronos chain — EVM sidechain tied to the exchange",
+    what: "EVM-compatible chain used for Crypto.com ecosystem apps, DeFi and payments experiments. CRO is the gas and staking token.",
+    risk: "Heavy dependence on Crypto.com as sponsor; regulatory and centralization exposure.",
+    related: [
+      { base: "BNB", why: "Exchange-linked L1 / utility token pattern" },
+      { base: "POL", why: "EVM sidechain / L2 family competition" },
+    ],
+  },
 
   // ── Payments ──────────────────────────────────────────────────────────
   XRP: {
@@ -269,6 +279,26 @@ const INFO_BY_BASE: Record<string, CoinInfo> = {
     related: [
       { base: "SOL", why: "Runs on Solana" },
       { base: "NEAR", why: "AI-narrative overlap" },
+    ],
+  },
+  QNT: {
+    category: "Infrastructure",
+    tagline: "Enterprise multi-chain interoperability (Overledger)",
+    what: "Quant's Overledger aims to connect banks and institutions across different ledgers. QNT is used for platform access and licensing-style utility (details vary by product).",
+    risk: "Enterprise sales cycles; token value capture depends on adoption of paid network access.",
+    related: [
+      { base: "DOT", why: "Interoperability narrative" },
+      { base: "LINK", why: "Cross-chain / messaging infrastructure narrative" },
+    ],
+  },
+  STRK: {
+    category: "Infrastructure",
+    tagline: "Starknet — ZK rollup scaling Ethereum",
+    what: "Layer-2 network using STARK proofs to scale Ethereum apps. STRK is used for fees, staking and governance on Starknet.",
+    risk: "L2 competition; token demand vs ETH fee dynamics; roadmap and unlock schedules (verify primary sources).",
+    related: [
+      { base: "ETH", why: "Settles to Ethereum" },
+      { base: "POL", why: "Competing Ethereum scaling stack" },
     ],
   },
 

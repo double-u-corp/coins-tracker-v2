@@ -78,6 +78,9 @@ const BY_BASE: Record<string, CoinTier> = {
   LTC: "B",
   HYPE: "B",
   ALGO: "B", // mainnet opt-in PQ helps vs C; product case still not A
+  CRO: "B", // Cronos / Crypto.com L1 — real usage, sponsor-linked (like softer BNB)
+  QNT: "B", // Quant Overledger — enterprise interoperability niche
+  STRK: "B", // Starknet ZK L2 — strong tech; token capture + history keep below A
 
   // C — weakest on list / closed
   BCH: "C",
