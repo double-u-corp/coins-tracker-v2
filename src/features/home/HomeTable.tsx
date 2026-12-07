@@ -8,30 +8,22 @@ import {
   hydrateHoldMaeFromDb,
   type HoldMae,
 } from "@/lib/holdMae";
-import dynamic from "next/dynamic";
 import HomeCoinWatchDates from "./HomeCoinWatchDates";
 import HomeMonitorBoard from "./HomeMonitorBoard";
-import { useState, useEffect, useMemo, type ReactNode } from "react";
+import { useState, useEffect, useMemo } from "react";
 import AlertBanner from "@/components/AlertBanner";
 import { formatPhp } from "@/lib/format";
 import { buildCoinNewsResearchPrompt } from "@/lib/coinNewsResearchPrompt";
-import { getCoinTierMeta, compareByTier } from "@/lib/coinPriorityTiers";
+import { compareByTier } from "@/lib/coinPriorityTiers";
 import { buildCoinAnalytics, type CoinAnalytics } from "@/features/trade/useTradeLogic";
 
 import { useHomeLogic } from "./useHomeLogic";
 import NewRecordModal from "./NewRecordModal";
 import HomeMacroWatch from "./HomeMacroWatch";
-import HomeWatchPlanCharts from "./HomeWatchPlanCharts";
 import JournalSidebar from "@/features/chart/JournalSidebar";
 import PriceUpdateModal from "./PriceUpdateModal";
 import type { CoinSummary } from "@/validators/recordSchema";
 
-const ManageCoinsView = dynamic(() => import("@/features/manage/ManageCoinsView"), {
-  ssr: false,
-  loading: () => (
-    <p className="py-6 text-center text-sm text-gray-500">Loading manage…</p>
-  ),
-});
 
 
 
@@ -263,7 +255,7 @@ function CoinCard({ coin, canUpdatePrice, onUpdatePriceClick }: CoinCardProps) {
 
 
 
-/** Compact barometer for Watch/plan (and any MonitorCard): where price sits vs avg or journal levels. */
+/** Compact barometer: where price sits vs avg or journal levels. */
 type MiniBarStep = {
   key: string;
   label: string;
@@ -490,274 +482,6 @@ function MiniBarometer({
 }
 
 
-function MonitorCard({
-  card,
-  portfolio,
-  daysHeld,
-  isRealized,
-  onManage,
-}: {
-  card: {
-    symbol: string;
-    name: string;
-    currentPrice: number | null;
-    high: {
-      alertType: string;
-      targetPrice: number;
-      distance: number;
-    } | null;
-    low: {
-      alertType: string;
-      targetPrice: number;
-      distance: number;
-    } | null;
-    review: {
-      urgency: string;
-      daysUntil: number;
-      reviewUntil: string;
-    } | null;
-    journalReviews?: {
-      entryId: number;
-      date: string;
-      daysUntil: number;
-      urgency: string;
-      title: string | null;
-      agent?: string | null;
-      targetEntry?: number | null;
-      targetExit?: number | null;
-    }[];
-    journalTargetEntry?: number | null;
-    journalTargetExit?: number | null;
-    journalAgent?: string | null;
-  };
-  portfolio: { symbol?: string; holdings?: number; spent?: number }[] | null | undefined;
-  daysHeld?: number | null;
-  isRealized?: boolean;
-  onManage?: (symbol: string, name: string) => void;
-}) {
-  const hit =
-    card.high?.alertType === "reached" || card.low?.alertType === "reached";
-  const reviewU = card.review?.urgency;
-  const border =
-    hit || reviewU === "overdue"
-      ? "border-rose-200 bg-rose-50/40"
-      : reviewU === "today"
-        ? "border-amber-200 bg-amber-50/50"
-        : "border-gray-200 bg-white hover:shadow-md";
-
-  const reviewLabel = card.review
-    ? card.review.urgency === "overdue"
-      ? `${Math.abs(card.review.daysUntil)}d overdue`
-      : card.review.urgency === "today"
-        ? "Review today"
-        : card.review.daysUntil === 1
-          ? "Tomorrow"
-          : `In ${card.review.daysUntil}d`
-    : null;
-
-  const pos = portfolio?.find(
-    (p) => p.symbol?.toUpperCase() === card.symbol.toUpperCase()
-  );
-  const holdings = pos?.holdings ?? 0;
-  const spent = pos?.spent ?? 0;
-  let pnl: ReactNode = null;
-  if (holdings > 0 && spent > 0 && card.currentPrice != null && card.currentPrice > 0) {
-    const avg = spent / holdings;
-    const pnlPhp = holdings * card.currentPrice - spent;
-    const pnlPct = ((card.currentPrice - avg) / avg) * 100;
-    const up = pnlPct >= 0;
-    pnl = (
-      <div
-        className={`mt-1 text-[11px] font-semibold tabular-nums ${
-          up ? "text-emerald-700" : "text-rose-700"
-        }`}
-        title="P&L vs average cost"
-      >
-        <span className="font-bold">
-          {up ? "+" : ""}
-          {pnlPct.toFixed(2)}%
-        </span>
-        <span className="text-gray-500 font-medium">
-          {" "}
-          ({up ? "+" : "−"}
-          {formatPhp(Math.abs(pnlPhp))})
-        </span>
-      </div>
-    );
-  }
-
-  const tierMeta = getCoinTierMeta(card.symbol);
-
-  return (
-    <div className={`rounded-lg border p-3 transition-all ${border}`}>
-      <div className="flex items-start justify-between gap-2 mb-2">
-        <div className="min-w-0">
-          <div className="text-base font-bold text-gray-900 truncate">
-            {card.name}{" "}
-            <span className="font-mono text-sm font-semibold text-gray-500">
-              {card.symbol}
-            </span>{" "}
-            <span
-              title={tierMeta.short}
-              className={`inline-block align-middle text-[10px] font-bold px-1.5 py-0.5 rounded border ${tierMeta.badgeClass}`}
-            >
-              {tierMeta.tier}
-            </span>
-          </div>
-          {card.currentPrice != null && (
-            <div className="mt-0.5 text-sm font-bold tabular-nums text-gray-900">
-              {formatPhp(card.currentPrice)}
-            </div>
-          )}
-          {pnl}
-          {daysHeld != null && daysHeld >= 0 && holdings > 0 ? (
-            <div className="mt-0.5 text-[11px] font-semibold text-slate-600">
-              Held {daysHeld} day{daysHeld === 1 ? "" : "s"}
-            </div>
-          ) : null}
-          {isRealized && !(holdings > 0) ? (
-            <div className="mt-0.5 inline-flex rounded-full border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
-              Rebuy · prior cycle realized
-            </div>
-          ) : null}
-        </div>
-        <div className="flex shrink-0 flex-col items-end gap-1">
-          {onManage && (
-            <button
-              type="button"
-              onClick={() => onManage(card.symbol, card.name)}
-              className="rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-800 hover:bg-emerald-100"
-              title="Update high / low targets"
-            >
-              ⚙️ Manage
-            </button>
-          )}
-          <Link
-            href={`/chart?symbol=${encodeURIComponent(card.symbol)}`}
-            className="text-sm font-bold text-brand-600 hover:underline"
-          >
-            Spot →
-          </Link>
-        </div>
-      </div>
-
-      <div className="space-y-1.5 text-[11px]">
-        {card.high && (
-          <div className="flex justify-between gap-2 rounded-md bg-emerald-50/80 border border-emerald-100 px-2 py-1">
-            <span className="text-emerald-800 font-semibold">
-              High{" "}
-              {card.high.alertType === "reached"
-                ? "HIT"
-                : card.high.distance <= 5
-                  ? "near"
-                  : "target"}
-            </span>
-            <span className="font-mono text-gray-900">
-              {formatPhp(card.high.targetPrice)}
-              {card.high.alertType !== "reached" && (
-                <span className="text-gray-500">
-                  {" "}
-                  · {card.high.distance.toFixed(1)}% away
-                </span>
-              )}
-            </span>
-          </div>
-        )}
-        {card.low && (
-          <div className="flex justify-between gap-2 rounded-md bg-rose-50/80 border border-rose-100 px-2 py-1">
-            <span className="text-rose-800 font-semibold">
-              Low{" "}
-              {card.low.alertType === "reached"
-                ? "HIT"
-                : card.low.distance <= 5
-                  ? "near"
-                  : "target"}
-            </span>
-            <span className="font-mono text-gray-900">
-              {formatPhp(card.low.targetPrice)}
-              {card.low.alertType !== "reached" && (
-                <span className="text-gray-500">
-                  {" "}
-                  · {card.low.distance.toFixed(1)}% away
-                </span>
-              )}
-            </span>
-          </div>
-        )}
-        {card.review && (
-          <div
-            className={`flex justify-between gap-2 rounded-md border px-2 py-1 ${
-              card.review.urgency === "overdue"
-                ? "bg-rose-50 border-rose-200"
-                : card.review.urgency === "today"
-                  ? "bg-amber-50 border-amber-200"
-                  : "bg-violet-50/80 border-violet-100"
-            }`}
-          >
-            <span className="font-semibold text-violet-900">
-              Review {reviewLabel}
-              <span className="ml-1 text-[10px] font-normal text-violet-600">Manage</span>
-            </span>
-            <span className="font-mono text-gray-700">{card.review.reviewUntil}</span>
-          </div>
-        )}
-        {(card.journalReviews || []).map((jr) => {
-          const jl =
-            jr.urgency === "overdue"
-              ? `${Math.abs(jr.daysUntil)}d overdue`
-              : jr.urgency === "today"
-                ? "today"
-                : jr.daysUntil === 1
-                  ? "tomorrow"
-                  : `In ${jr.daysUntil}d`;
-          return (
-            <div
-              key={`${jr.entryId}-${jr.date}`}
-              className={`flex flex-col gap-0.5 rounded-md border px-2 py-1 ${
-                jr.urgency === "overdue"
-                  ? "bg-rose-50 border-rose-200"
-                  : jr.urgency === "today"
-                    ? "bg-amber-50 border-amber-200"
-                    : "bg-indigo-50/80 border-indigo-100"
-              }`}
-            >
-              <div className="flex justify-between gap-2">
-                <span className="font-semibold text-indigo-900">
-                  Review {jl}
-                  <span className="ml-1 text-[10px] font-normal text-indigo-600">Journal</span>
-                </span>
-                <span className="font-mono text-gray-700">{jr.date}</span>
-              </div>
-              {jr.agent ? (
-                <span className="truncate text-[10px] text-indigo-800/90" title={jr.agent}>
-                  {jr.agent}
-                </span>
-              ) : null}
-              {(jr.targetEntry != null || jr.targetExit != null) && (
-                <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[10px] tabular-nums text-gray-800">
-                  {jr.targetEntry != null && (
-                    <span>
-                      <span className="text-gray-500">Entry </span>
-                      {formatPhp(jr.targetEntry)}
-                    </span>
-                  )}
-                  {jr.targetExit != null && (
-                    <span>
-                      <span className="text-gray-500">Exit </span>
-                      {formatPhp(jr.targetExit)}
-                    </span>
-                  )}
-                </div>
-              )}
-            </div>
-          );
-        })}
-      </div>
-    </div>
-  );
-}
-
-
 export default function HomeTable() {
   const [bookLeanSnippet, setBookLeanSnippet] = useState<string | null>(null);
   const [macroTriviaSnippet, setMacroTriviaSnippet] = useState<string | null>(null);
@@ -910,7 +634,6 @@ export default function HomeTable() {
     portfolio,
     daysHeldBySymbol,
     cycleStartBySymbol,
-    realizedSymbols,
     openHoldingsBySymbol,
     lastCronRun,
     lastCronStatus,
@@ -940,7 +663,6 @@ export default function HomeTable() {
     alertRecords,
     alertModalOpen,
     closeAlertModal,
-    loadSummary,
     cronTriggering,
     triggerCronManually,
     authenticated,
@@ -969,7 +691,7 @@ export default function HomeTable() {
     return set;
   }, [openHoldingsBySymbol, portfolio]);
 
-  // Plan chart: onMonitor (or review targets) and NOT currently held · S→A→B→C
+  // Monitored coins with no open bag · S→A→B→C (feeds the Entry monitor list below)
   const planMonitorCards = useMemo(() => {
     const list = (monitorCards || []).filter(
       (card) => !heldSyms.has(card.symbol.toUpperCase())
@@ -978,7 +700,7 @@ export default function HomeTable() {
     return list;
   }, [monitorCards, heldSyms]);
 
-  /** Same set as "Watch / plan · not held" cards — for Entry monitor List B (never empty when UI shows cards). */
+  /** Monitored + not held — for Entry monitor List B. */
   const watchPlanForPrompt = useMemo(() => {
     const fromCards = (planMonitorCards || [])
       .filter((c) => c.symbol)
@@ -1012,7 +734,7 @@ export default function HomeTable() {
   /**
    * Held charts must use ALL open bags (not only onMonitor).
    * Before, only monitorCards appeared — so on phone you often only saw
-   * "Watch / plan · not held" while BCH/ADA/etc. were missing from held/free.
+   * the free list while BCH/ADA/etc. were missing from held/free.
    */
   /**
    * Same source of truth as Trade page: openHoldingsBySymbol is replayed from
@@ -1129,9 +851,6 @@ export default function HomeTable() {
   const [directionCopied, setDirectionCopied] = useState(false);
   const [onHoldPromptCopied, setOnHoldPromptCopied] = useState(false);
   const [grokCatalystCopied, setGrokCatalystCopied] = useState(false);
-  const [manageOpen, setManageOpen] = useState(false);
-  const [manageSymbol, setManageSymbol] = useState<string | null>(null);
-  const [manageName, setManageName] = useState<string | null>(null);
 
 
   const copyDirectionAgent = async () => {
@@ -1289,47 +1008,6 @@ export default function HomeTable() {
     <div>
       <NewRecordModal open={alertModalOpen} records={alertRecords} onClose={closeAlertModal} />
 
-      {manageOpen && manageSymbol && (
-        <div
-          className="fixed inset-0 z-[70] flex items-end sm:items-center justify-center bg-black/45 p-0 sm:p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Manage coin"
-          onClick={() => {
-            setManageOpen(false);
-            setManageSymbol(null);
-            setManageName(null);
-            void loadSummary?.();
-          }}
-        >
-          <div
-            className="flex max-h-[92vh] w-full max-w-lg flex-col rounded-t-2xl sm:rounded-xl border border-gray-200 bg-white shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between gap-2 border-b border-gray-100 px-4 py-3 shrink-0">
-              <h2 className="text-base font-bold text-gray-900">
-                ⚙️ Manage · {manageName || manageSymbol}{" "}
-                <span className="font-mono text-sm text-indigo-700">{manageSymbol}</span>
-              </h2>
-              <button
-                type="button"
-                onClick={() => {
-                  setManageOpen(false);
-                  setManageSymbol(null);
-                  setManageName(null);
-                  void loadSummary?.();
-                }}
-                className="rounded-md border border-gray-200 px-2.5 py-1 text-sm font-bold text-gray-600 hover:bg-gray-50"
-              >
-                ✕
-              </button>
-            </div>
-            <div className="overflow-y-auto px-3 py-3 sm:px-4">
-              <ManageCoinsView modalMode focusSymbol={manageSymbol} />
-            </div>
-          </div>
-        </div>
-      )}
       <PriceUpdateModal
         open={priceUpdateModalOpen}
         coin={priceUpdateCoin}
@@ -2032,37 +1710,6 @@ export default function HomeTable() {
             )}
           </section>
 
-          <section className="scroll-mt-20 rounded-xl border-2 border-sky-200 bg-sky-50/40 p-4 shadow-sm">
-            <div className="mb-3">
-              <h2 className="text-base font-extrabold text-sky-950">3 · Watch / plan · not held</h2>
-              <p className="mt-0.5 text-[11px] text-sky-900/80">
-                Monitored coins with no open bag — high/low targets, journal agent entry/exit, and
-                review dates. Includes realized / rebuy if still on monitor.
-              </p>
-            </div>
-            {planMonitorCards.length === 0 ? (
-              <p className="text-[11px] text-sky-800/70">
-                No monitored coins without an open holding. Flag coins on Manage → Monitor.
-              </p>
-            ) : (
-              <div className="grid gap-3 sm:grid-cols-2">
-                {planMonitorCards.map((card) => (
-                  <MonitorCard
-                    key={`${card.symbol}::${(card as { venue?: string }).venue || "coins_ph"}`}
-                    card={card}
-                    portfolio={portfolio}
-                    daysHeld={daysHeldBySymbol?.[card.symbol.toUpperCase()] ?? null}
-                    isRealized={!!realizedSymbols?.[card.symbol.toUpperCase()]}
-                    onManage={(sym, name) => {
-                      setManageSymbol(sym);
-                      setManageName(name);
-                      setManageOpen(true);
-                    }}
-                  />
-                ))}
-              </div>
-            )}
-          </section>
 </div>
       )}
 

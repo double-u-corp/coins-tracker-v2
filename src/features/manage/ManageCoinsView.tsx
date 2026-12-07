@@ -1,377 +1,188 @@
-import { useState, useMemo, useEffect } from "react";
+import { useState, useMemo } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import AlertBanner from "@/components/AlertBanner";
 import { formatPhp } from "@/lib/format";
-import { getCoinTierMeta, compareByTier } from "@/lib/coinPriorityTiers";
+import {
+  getCoinTier,
+  getCoinTierMeta,
+  getTierMeta,
+  compareByTier,
+  isHiddenFromManage,
+  type CoinTier,
+} from "@/lib/coinPriorityTiers";
+import {
+  CATEGORY_BADGE,
+  CATEGORY_ORDER,
+  getCoinCategory,
+  getCoinInfo,
+  type CoinCategory,
+  type CoinInfo,
+} from "@/lib/coinDescriptions";
+import type { CoinSummary } from "@/validators/recordSchema";
 import { useManageCoinsLogic } from "./useManageCoinsLogic";
+
+type MonitoredCoin = CoinSummary & {
+  trackingEnabled?: boolean | null;
+};
 
 function formatRawPrice(value: number): string {
   return value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 8 });
 }
 
-// --- ISOLATED CARD COMPONENT (Zero-Flicker Target Editor) ---
+// Solid fill for the selected tier chip (full class strings so Tailwind sees them)
+const TIER_CHIP: Record<CoinTier, { label: string; active: string }> = {
+  S: { label: "S · Core", active: "border-amber-500 bg-amber-500 text-white" },
+  A: { label: "A · Priority", active: "border-emerald-600 bg-emerald-600 text-white" },
+  B: { label: "B · Conditional", active: "border-sky-600 bg-sky-600 text-white" },
+  C: { label: "C · Low", active: "border-slate-600 bg-slate-600 text-white" },
+};
+
+// --- FILTER CHIP (tier + category bars) ---
+function FilterChip({
+  label,
+  count,
+  active,
+  onClick,
+  activeClass = "border-brand-600 bg-brand-600 text-white",
+  idleClass = "border-gray-300 bg-white text-gray-700 hover:bg-gray-50",
+}: {
+  label: string;
+  count: number;
+  active: boolean;
+  onClick: () => void;
+  activeClass?: string;
+  idleClass?: string;
+}) {
+  return (
+    <button
+      type="button"
+      aria-pressed={active}
+      onClick={onClick}
+      className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 ${
+        active ? activeClass : idleClass
+      }`}
+    >
+      {label} <span className="opacity-60">{count}</span>
+    </button>
+  );
+}
+
+// --- COIN DESCRIPTION (always visible) ---
+function CoinDescription({ info }: { info: CoinInfo }) {
+  return (
+    <div className="mb-3 flex flex-col gap-3 rounded-lg border border-slate-200 bg-white px-3 py-3">
+      <p className="text-xs leading-relaxed text-slate-700">{info.what}</p>
+
+      <div className="rounded-md border-l-2 border-amber-300 bg-amber-50/60 px-2.5 py-1.5">
+        <p className="text-[11px] leading-snug text-amber-950">
+          <span className="font-semibold">Main long-term risk: </span>
+          {info.risk}
+        </p>
+      </div>
+
+      <div className="flex flex-col gap-1.5">
+        <span className="text-[11px] font-semibold text-slate-600">Related projects</span>
+        {info.related.length === 0 ? (
+          <p className="text-[11px] text-slate-500">
+            Standalone, no direct tie to other coins on your list.
+          </p>
+        ) : (
+          <ul className="flex flex-col gap-1">
+            {info.related.map((r) => (
+              <li key={r.base} className="flex items-start gap-2 text-[11px] leading-snug">
+                <span className="mt-px shrink-0 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700">
+                  {r.base}
+                </span>
+                <span className="text-slate-600">{r.why}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// --- COIN CARD ---
 function MonitoredCoinCard({
   coin,
-  removeCoin,
-  setTracking,
-  pendingSymbol,
-  onSaved,
+  showSpotLink,
 }: {
-  coin: any;
-  removeCoin: (symbol: string) => void;
-  setTracking: (symbol: string, trackingEnabled: boolean) => void | Promise<void>;
-  pendingSymbol: string | null;
-  onSaved?: () => void | Promise<void>;
+  coin: MonitoredCoin;
+  showSpotLink: boolean;
 }) {
   const trackingOn = coin.trackingEnabled !== false;
   const tierMeta = getCoinTierMeta(coin.symbol);
-  const [isEditing, setIsEditing] = useState(false);
-  const [isSaving, setIsSaving] = useState(false);
-  const [showSuccess, setShowSuccess] = useState(false);
-
-  // Local Display State
-  const [savedHigh, setSavedHigh] = useState<number | null>(coin.targetHigh);
-  const [savedLow, setSavedLow] = useState<number | null>(coin.targetLow);
-  const [savedMonitor, setSavedMonitor] = useState<boolean>(
-    coin.onMonitor === true || coin.onMonitor === false
-      ? Boolean(coin.onMonitor)
-      : Boolean(coin.reviewUntil)
-  );
-
-  // Buffer Edit State
-  const [inputHigh, setInputHigh] = useState<string>(savedHigh?.toString() ?? "");
-  const [inputLow, setInputLow] = useState<string>(savedLow?.toString() ?? "");
-  const [inputMonitor, setInputMonitor] = useState<boolean>(savedMonitor);
-
-  // Keep local state in sync when parent reloads coin (modal / list refresh)
-  useEffect(() => {
-    setSavedHigh(coin.targetHigh ?? null);
-    setSavedLow(coin.targetLow ?? null);
-    const mon =
-      coin.onMonitor === true || coin.onMonitor === false
-        ? Boolean(coin.onMonitor)
-        : Boolean(coin.reviewUntil);
-    setSavedMonitor(mon);
-    if (!isEditing) {
-      setInputHigh(coin.targetHigh != null ? String(coin.targetHigh) : "");
-      setInputLow(coin.targetLow != null ? String(coin.targetLow) : "");
-      setInputMonitor(mon);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [coin.symbol, coin.targetHigh, coin.targetLow, coin.onMonitor, coin.reviewUntil]);
-
-  const persistTargets = async (opts: {
-    high: number | null;
-    low: number | null;
-    onMonitor: boolean;
-  }) => {
-    const res = await fetch("/api/targets", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        symbol: coin.symbol,
-        targetHigh: opts.high,
-        targetLow: opts.low,
-        onMonitor: opts.onMonitor,
-      }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error((data as { error?: string }).error || "Failed to save targets");
-    }
-    return data as { onMonitor?: boolean };
-  };
-
-  const handleCancel = () => {
-    setInputHigh(savedHigh?.toString() ?? "");
-    setInputLow(savedLow?.toString() ?? "");
-    setInputMonitor(savedMonitor);
-    setIsEditing(false);
-  };
-
-  const handleSave = async () => {
-    const h = parseFloat(inputHigh);
-    const l = parseFloat(inputLow);
-    const validHigh = isNaN(h) ? null : h;
-    const validLow = isNaN(l) ? null : l;
-
-    setIsSaving(true);
-    try {
-      const data = await persistTargets({
-        high: validHigh,
-        low: validLow,
-        onMonitor: inputMonitor,
-      });
-      setSavedHigh(validHigh);
-      setSavedLow(validLow);
-      setSavedMonitor(data.onMonitor === true || data.onMonitor === false ? data.onMonitor : inputMonitor);
-      setInputMonitor(data.onMonitor === true || data.onMonitor === false ? Boolean(data.onMonitor) : inputMonitor);
-      // reflect on coin object so parent modal keeps value if it reuses same ref
-      coin.onMonitor = data.onMonitor ?? inputMonitor;
-      setIsEditing(false);
-      setShowSuccess(true);
-      setTimeout(() => setShowSuccess(false), 2500);
-      await onSaved?.();
-    } catch (err) {
-      alert((err as Error).message || "Failed to save target ranges.");
-    } finally {
-      setIsSaving(false);
-    }
-  };
-
-  /** Yes/No can save immediately (no need to open Edit first) — fixes Spot modal. */
-  const handleMonitorToggle = async (next: boolean) => {
-    if (isSaving) return;
-    setInputMonitor(next);
-    setIsSaving(true);
-    try {
-      const data = await persistTargets({
-        high: savedHigh,
-        low: savedLow,
-        onMonitor: next,
-      });
-      const mon = data.onMonitor === true || data.onMonitor === false ? Boolean(data.onMonitor) : next;
-      setSavedMonitor(mon);
-      setInputMonitor(mon);
-      coin.onMonitor = mon;
-      setShowSuccess(true);
-      setTimeout(() => setShowSuccess(false), 2500);
-      await onSaved?.();
-    } catch (err) {
-      setInputMonitor(savedMonitor);
-      alert((err as Error).message || "Failed to save Home monitor.");
-    } finally {
-      setIsSaving(false);
-    }
-  };
+  const info = getCoinInfo(coin.symbol);
 
   return (
-    <div className="flex flex-col justify-between rounded-xl border border-gray-200 bg-white p-5 shadow-sm hover:shadow-md transition-shadow">
-      
-      {/* Top Header Block */}
-      <div className="flex items-start justify-between border-b border-gray-100 pb-4 mb-3">
-        <div className="flex flex-col gap-1.5">
-          
-          {/* 1. Name & Symbol Inline */}
-          <div className="flex flex-wrap items-baseline gap-2">
-            <h3 className="text-base font-bold text-gray-900">{coin.name}</h3>
-            <span className="text-xs font-semibold text-gray-500 font-mono tracking-tight bg-gray-100 px-1.5 py-0.5 rounded">
-              {coin.symbol}
-            </span>
-            <span
-              title={tierMeta.short}
-              className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${tierMeta.badgeClass}`}
-            >
-              {tierMeta.label}
-            </span>
-            {!trackingOn && (
-              <span className="text-[10px] font-bold uppercase text-amber-800 bg-amber-100 px-1.5 py-0.5 rounded border border-amber-200">
-                Tracking paused
-              </span>
-            )}
-          </div>
-          <p className="text-[10px] text-slate-500 max-w-md leading-snug">{tierMeta.short}</p>
-
-          {/* 2. Current Price Inline */}
-          <div className="flex items-baseline gap-2">
-            <span className="text-[11px] text-gray-500 uppercase tracking-wide font-medium">
-              Current Price
-            </span>
-            <span className="text-base font-extrabold text-gray-900">
-              {formatPhp(coin.currentPrice)}
-            </span>
-          </div>
-
-        </div>
-      </div>
-
-      {/* Price tracking: pause = no cron / scans; history + trades kept */}
-      <div className="mt-2 flex flex-col gap-1.5 rounded-lg border border-slate-100 bg-slate-50/80 px-3 py-2">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <span className="text-[11px] font-bold uppercase tracking-wide text-slate-600">
-              Price tracking
-            </span>
-            <p className="text-[10px] text-slate-500 font-normal max-w-md">
-              Pause for exchange delist / stop future polls. Keeps buy/sell history and old
-              charts. Resume anytime.
-            </p>
-          </div>
+    <div className="flex flex-col rounded-xl border border-gray-200 bg-white p-5 shadow-sm hover:shadow-md transition-shadow">
+      {/* Header */}
+      <div className="flex flex-col gap-1.5 border-b border-gray-100 pb-4 mb-3">
+        {/* Name, symbol, tier, category */}
+        <div className="flex flex-wrap items-baseline gap-2">
+          <h3 className="text-base font-bold text-gray-900">{coin.name}</h3>
+          <span className="text-xs font-semibold text-gray-500 font-mono tracking-tight bg-gray-100 px-1.5 py-0.5 rounded">
+            {coin.symbol}
+          </span>
           <span
-            className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-              trackingOn
-                ? "bg-emerald-100 text-emerald-800 border border-emerald-200"
-                : "bg-amber-100 text-amber-900 border border-amber-200"
-            }`}
+            title={tierMeta.short}
+            className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${tierMeta.badgeClass}`}
           >
-            {trackingOn ? "Tracking on" : "Paused — no new prices"}
+            {tierMeta.label}
           </span>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          {trackingOn ? (
-            <button
-              type="button"
-              disabled={pendingSymbol === coin.symbol}
-              onClick={() => {
-                if (
-                  !confirm(
-                    `Pause price tracking for ${coin.symbol}?\n\nCron will stop fetching new prices. Trades, journals, and past charts stay. Use this for coins.ph delist (e.g. sell first, then pause).`
-                  )
-                )
-                  return;
-                void setTracking(coin.symbol, false);
-              }}
-              className="rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-bold text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+          {info && (
+            <span
+              className={`text-[10px] font-semibold px-1.5 py-0.5 rounded border ${CATEGORY_BADGE[info.category]}`}
             >
-              {pendingSymbol === coin.symbol ? "…" : "Pause tracking"}
-            </button>
-          ) : (
-            <button
-              type="button"
-              disabled={pendingSymbol === coin.symbol}
-              onClick={() => void setTracking(coin.symbol, true)}
-              className="rounded-md border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-900 hover:bg-emerald-100 disabled:opacity-50"
-            >
-              {pendingSymbol === coin.symbol ? "…" : "Resume tracking"}
-            </button>
-          )}
-          {/* <button
-            type="button"
-            disabled={pendingSymbol === coin.symbol}
-            onClick={() => {
-              if (
-                !confirm(
-                  `PERMANENTLY remove ${coin.symbol}?\n\nThis deletes price history and transactions for this coin. Prefer “Pause tracking” if you only want to stop new prices.`
-                )
-              )
-                return;
-              void removeCoin(coin.symbol);
-            }}
-            className="rounded-md border border-red-200 px-2.5 py-1 text-[11px] font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50"
-          >
-            {pendingSymbol === coin.symbol ? "…" : "Delete forever"}
-          </button> */}
-        </div>
-      </div>
-
-      {/* Target Ranges: Edit / Cancel / Save */}
-      <div className="flex flex-col pt-2 bg-gray-50/50 p-3 rounded-lg gap-3 border border-gray-100">
-        <div className="flex items-center justify-between">
-          <span className="text-[11px] font-bold text-gray-500 uppercase tracking-wide">
-            Target Ranges
-          </span>
-          <div className="flex items-center gap-2">
-            {showSuccess && (
-              <span className="text-[10px] font-bold text-green-600 bg-green-50 px-1.5 py-0.5 rounded border border-green-200">
-                ✓ Saved
-              </span>
-            )}
-            {!isEditing ? (
-              <button
-                onClick={() => setIsEditing(true)}
-                className="text-[11px] font-semibold text-brand-600 hover:text-brand-800 transition-colors bg-white border border-gray-200 px-2 py-0.5 rounded shadow-sm"
-              >
-                ✏️ Edit
-              </button>
-            ) : (
-              <div className="flex items-center gap-1.5">
-                <button
-                  onClick={handleCancel}
-                  disabled={isSaving}
-                  className="text-[11px] px-2 py-1 bg-gray-200 text-gray-700 rounded font-medium hover:bg-gray-300 disabled:opacity-50 transition-colors"
-                >
-                  Cancel
-                </button>
-                <button
-                  onClick={handleSave}
-                  disabled={isSaving}
-                  className="text-[11px] px-2 py-1 bg-brand-600 text-white rounded font-medium hover:bg-brand-700 disabled:opacity-50 transition-colors shadow-sm"
-                >
-                  {isSaving ? "Saving..." : "Save"}
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
-
-        <div className="grid grid-cols-2 gap-3">
-          {/* Target High */}
-          <div className="flex flex-col text-xs font-medium gap-1">
-            <span className="text-green-700 font-bold">Target High</span>
-            {isEditing ? (
-              <input
-                type="number"
-                value={inputHigh}
-                onChange={(e) => setInputHigh(e.target.value)}
-                placeholder="0.00"
-                className="w-full rounded-md border border-gray-300 px-2 py-1 text-xs shadow-sm focus:border-brand-500 focus:outline-none focus:ring-1 focus:ring-brand-500"
-              />
-            ) : (
-              <span className="font-mono text-sm text-gray-900 font-bold">
-                {savedHigh != null ? formatPhp(savedHigh) : "—"}
-              </span>
-            )}
-          </div>
-          
-          {/* Target Low */}
-          <div className="flex flex-col text-xs font-medium gap-1">
-            <span className="text-red-700 font-bold">Target Low</span>
-            {isEditing ? (
-              <input
-                type="number"
-                value={inputLow}
-                onChange={(e) => setInputLow(e.target.value)}
-                placeholder="0.00"
-                className="w-full rounded-md border border-gray-300 px-2 py-1 text-xs shadow-sm focus:border-brand-500 focus:outline-none focus:ring-1 focus:ring-brand-500"
-              />
-            ) : (
-              <span className="font-mono text-sm text-gray-900 font-bold">
-                {savedLow != null ? formatPhp(savedLow) : "—"}
-              </span>
-            )}
-          </div>
-        </div>
-
-        {/* Home Target & review monitor */}
-        <div className="flex flex-col text-xs font-medium gap-1 pt-1 border-t border-gray-100 mt-1">
-          <span className="text-indigo-800 font-bold">Home monitor</span>
-          <p className="text-[10px] text-gray-500 font-normal">
-            Yes = show on Home Target &amp; review (held + plan). Review dates come from this
-            coin&apos;s journal notes (Review by / valid until), not a date field here.
-          </p>
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              disabled={isSaving}
-              onClick={() => void handleMonitorToggle(true)}
-              className={`rounded-md px-3 py-1 text-[11px] font-bold border disabled:opacity-50 ${
-                savedMonitor
-                  ? "bg-indigo-600 text-white border-indigo-600"
-                  : "bg-white text-gray-600 border-gray-300 hover:bg-indigo-50"
-              }`}
-            >
-              Yes
-            </button>
-            <button
-              type="button"
-              disabled={isSaving}
-              onClick={() => void handleMonitorToggle(false)}
-              className={`rounded-md px-3 py-1 text-[11px] font-bold border disabled:opacity-50 ${
-                !savedMonitor
-                  ? "bg-slate-700 text-white border-slate-700"
-                  : "bg-white text-gray-600 border-gray-300 hover:bg-slate-50"
-              }`}
-            >
-              No
-            </button>
-            <span className="text-[10px] text-gray-500">
-              {isSaving ? "Saving…" : savedMonitor ? "On Home monitor" : "Hidden on Home"}
+              {info.category}
             </span>
-          </div>
+          )}
+          {!trackingOn && (
+            <span className="text-[10px] font-bold uppercase text-amber-800 bg-amber-100 px-1.5 py-0.5 rounded border border-amber-200">
+              Tracking paused
+            </span>
+          )}
+        </div>
+
+        {/* One-line description + tier meaning */}
+        {info && (
+          <p className="text-xs font-medium text-slate-700 max-w-md leading-snug">{info.tagline}</p>
+        )}
+        <p className="text-[10px] text-slate-500 max-w-md leading-snug">{tierMeta.short}</p>
+
+        {/* Current price */}
+        <div className="flex items-baseline gap-2">
+          <span className="text-[11px] text-gray-500 uppercase tracking-wide font-medium">
+            Current Price
+          </span>
+          <span className="text-base font-extrabold text-gray-900">
+            {formatPhp(coin.currentPrice)}
+          </span>
         </div>
       </div>
-      
+
+      {/* What it does, main risk, related projects */}
+      {info ? (
+        <CoinDescription info={info} />
+      ) : (
+        <p className="text-[11px] text-slate-500">No description written for this coin yet.</p>
+      )}
+
+      {/* Spot link: bottom-right corner */}
+      {showSpotLink && (
+        <div className="mt-auto flex justify-end pt-3">
+          <Link
+            href={`/chart?symbol=${encodeURIComponent(coin.symbol.toUpperCase())}`}
+            aria-label={`Open ${coin.symbol} on Spot`}
+            className="inline-flex items-center justify-center gap-1 rounded-md border border-blue-200 bg-blue-50 text-blue-800 px-2.5 py-1.5 text-[11px] font-semibold whitespace-nowrap shadow-sm hover:bg-blue-100 transition-colors"
+          >
+            <span aria-hidden>📈</span>
+            <span>Spot</span>
+          </Link>
+        </div>
+      )}
     </div>
   );
 }
@@ -402,7 +213,6 @@ export default function ManageCoinsView({
 
   const {
     monitored,
-    loadMonitored,
     monitoredLoading,
     query,
     setQuery,
@@ -413,12 +223,14 @@ export default function ManageCoinsView({
     pendingSymbol,
     addCoin,
     setStartingPrice,
-    removeCoin,
-    setTracking,
   } = useManageCoinsLogic();
 
   // Mode state for adding coins: "manual" | "browse" | null
   const [activeAddMode, setActiveAddMode] = useState<"manual" | "browse" | null>(null);
+
+  // Tier (S/A/B/C) and category filters for the monitored list
+  const [tierFilter, setTierFilter] = useState<CoinTier | "All">("All");
+  const [categoryFilter, setCategoryFilter] = useState<CoinCategory | "All">("All");
 
   // Manual add state
   const [nameOverrides, setNameOverrides] = useState<Record<string, string>>({});
@@ -427,18 +239,68 @@ export default function ManageCoinsView({
   const [manualPrice, setManualPrice] = useState("");
   const [manualFormError, setManualFormError] = useState<string | null>(null);
 
-  // Filter monitored list based on URL coin parameter; S → A → B → C order
+  // Hide closed names (TX, TRUMP, SPX) and direction anchors (BTC, ETH, XAUT) by default.
+  // This only hides them here: polling and history are untouched. An explicit
+  // ?symbol= / focusSymbol still shows the coin so deep links keep working.
+  const visibleMonitored = useMemo(
+    () =>
+      activeCoinFilter ? monitored : monitored.filter((c) => !isHiddenFromManage(c.symbol)),
+    [monitored, activeCoinFilter]
+  );
+
+  // Which tiers / categories exist at all (so chips don't jump around while filtering)
+  const presentTiers = useMemo(
+    () =>
+      (["S", "A", "B", "C"] as const).filter((t) =>
+        visibleMonitored.some((c) => getCoinTier(c.symbol) === t)
+      ),
+    [visibleMonitored]
+  );
+  const presentCategories = useMemo(
+    () =>
+      CATEGORY_ORDER.filter((cat) => visibleMonitored.some((c) => getCoinCategory(c.symbol) === cat)),
+    [visibleMonitored]
+  );
+
+  const matchesTier = (symbol: string) => tierFilter === "All" || getCoinTier(symbol) === tierFilter;
+  const matchesCategory = (symbol: string) =>
+    categoryFilter === "All" || getCoinCategory(symbol) === categoryFilter;
+
+  // Each bar's counts respect the OTHER bar's selection, so a chip's number is what you'd get by clicking it
+  const tierCount = (t: CoinTier | "All") =>
+    visibleMonitored.filter(
+      (c) => matchesCategory(c.symbol) && (t === "All" || getCoinTier(c.symbol) === t)
+    ).length;
+  const categoryCount = (cat: CoinCategory | "All") =>
+    visibleMonitored.filter(
+      (c) => matchesTier(c.symbol) && (cat === "All" || getCoinCategory(c.symbol) === cat)
+    ).length;
+
+  // Filter list based on URL coin parameter + tier + category; S → A → B → C order
   const filteredMonitored = useMemo(() => {
-    const list = !activeCoinFilter
-      ? [...monitored]
-      : monitored.filter(
-          (c) =>
-            c.symbol.toLowerCase() === activeCoinFilter.toLowerCase() ||
-            c.name.toLowerCase() === activeCoinFilter.toLowerCase()
-        );
-    list.sort((a, b) => compareByTier(a.symbol, b.symbol, a.name, b.name));
-    return list;
-  }, [monitored, activeCoinFilter]);
+    let list: MonitoredCoin[];
+    if (activeCoinFilter) {
+      list = visibleMonitored.filter(
+        (c) =>
+          c.symbol.toLowerCase() === activeCoinFilter.toLowerCase() ||
+          c.name.toLowerCase() === activeCoinFilter.toLowerCase()
+      );
+    } else {
+      list = visibleMonitored.filter(
+        (c) =>
+          (tierFilter === "All" || getCoinTier(c.symbol) === tierFilter) &&
+          (categoryFilter === "All" || getCoinCategory(c.symbol) === categoryFilter)
+      );
+    }
+    return list.sort((a, b) => compareByTier(a.symbol, b.symbol, a.name, b.name));
+  }, [visibleMonitored, activeCoinFilter, tierFilter, categoryFilter]);
+
+  const filtersActive = tierFilter !== "All" || categoryFilter !== "All";
+
+  function clearListFilters() {
+    setTierFilter("All");
+    setCategoryFilter("All");
+  }
 
   async function submitManualAdd() {
     setManualFormError(null);
@@ -477,50 +339,53 @@ export default function ManageCoinsView({
     router.push(window.location.pathname);
   }
 
+  const showCategoryBar =
+    !modalMode && !activeCoinFilter && !monitoredLoading && visibleMonitored.length > 1;
+
   return (
     <div className="flex flex-col gap-8">
       {actionError && <AlertBanner variant="error" message={actionError} />}
-      
+
       {/* Navigation — same button size/style as Spot & Calendar */}
       {!modalMode && (
-      <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 mb-2">
-        <Link
-          href="/"
-          className="inline-flex items-center justify-center gap-1 rounded-md border border-slate-200 bg-white text-slate-700 px-2.5 py-1.5 text-[11px] sm:text-xs font-semibold whitespace-nowrap shadow-sm hover:bg-slate-50 transition-colors"
-        >
-          <span aria-hidden>←</span>
-          <span>Home</span>
-        </Link>
-        <Link
-          href={
-            activeCoinFilter
-              ? `/chart?symbol=${encodeURIComponent(activeCoinFilter.toUpperCase())}`
-              : "/chart"
-          }
-          className="inline-flex items-center justify-center gap-1 rounded-md border border-blue-200 bg-blue-50 text-blue-800 px-2.5 py-1.5 text-[11px] sm:text-xs font-semibold whitespace-nowrap shadow-sm hover:bg-blue-100 transition-colors"
-        >
-          <span aria-hidden>📈</span>
-          <span>Spot</span>
-        </Link>
-        <Link
-          href={
-            activeCoinFilter
-              ? `/calendar?symbol=${encodeURIComponent(activeCoinFilter.toUpperCase())}`
-              : "/calendar"
-          }
-          className="inline-flex items-center justify-center gap-1 rounded-md border border-purple-200 bg-purple-50 text-purple-800 px-2.5 py-1.5 text-[11px] sm:text-xs font-semibold whitespace-nowrap shadow-sm hover:bg-purple-100 transition-colors"
-        >
-          <span aria-hidden>📅</span>
-          <span>Calendar</span>
-        </Link>
-      </div>
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 mb-2">
+          <Link
+            href="/"
+            className="inline-flex items-center justify-center gap-1 rounded-md border border-slate-200 bg-white text-slate-700 px-2.5 py-1.5 text-[11px] sm:text-xs font-semibold whitespace-nowrap shadow-sm hover:bg-slate-50 transition-colors"
+          >
+            <span aria-hidden>←</span>
+            <span>Home</span>
+          </Link>
+          <Link
+            href={
+              activeCoinFilter
+                ? `/chart?symbol=${encodeURIComponent(activeCoinFilter.toUpperCase())}`
+                : "/chart"
+            }
+            className="inline-flex items-center justify-center gap-1 rounded-md border border-blue-200 bg-blue-50 text-blue-800 px-2.5 py-1.5 text-[11px] sm:text-xs font-semibold whitespace-nowrap shadow-sm hover:bg-blue-100 transition-colors"
+          >
+            <span aria-hidden>📈</span>
+            <span>Spot</span>
+          </Link>
+          <Link
+            href={
+              activeCoinFilter
+                ? `/calendar?symbol=${encodeURIComponent(activeCoinFilter.toUpperCase())}`
+                : "/calendar"
+            }
+            className="inline-flex items-center justify-center gap-1 rounded-md border border-purple-200 bg-purple-50 text-purple-800 px-2.5 py-1.5 text-[11px] sm:text-xs font-semibold whitespace-nowrap shadow-sm hover:bg-purple-100 transition-colors"
+          >
+            <span aria-hidden>📅</span>
+            <span>Calendar</span>
+          </Link>
+        </div>
       )}
-      
+
       {/* Currently Monitored Cards Section */}
       <section>
         <div className="flex items-center justify-between mb-4">
           <h2 className="text-lg font-bold text-gray-900">
-            {modalMode ? "Targets (high / low)" : "Currently Monitored"}
+            {modalMode ? "Coin info" : "Currently Monitored"}
           </h2>
           {activeCoinFilter && !modalMode && (
             <div className="flex items-center gap-2">
@@ -538,198 +403,261 @@ export default function ManageCoinsView({
           )}
         </div>
 
+        {/* Tier + category filters */}
+        {showCategoryBar && (
+          <div className="mb-4 flex flex-col gap-2">
+            <div role="group" aria-label="Filter coins by tier" className="flex flex-wrap items-center gap-1.5">
+              <span className="mr-1 text-[11px] font-semibold text-slate-500">Tier</span>
+              <FilterChip
+                label="All"
+                count={tierCount("All")}
+                active={tierFilter === "All"}
+                onClick={() => setTierFilter("All")}
+              />
+              {presentTiers.map((t) => {
+                const meta = getTierMeta(t);
+                return (
+                  <FilterChip
+                    key={t}
+                    label={TIER_CHIP[t].label}
+                    count={tierCount(t)}
+                    active={tierFilter === t}
+                    onClick={() => setTierFilter(tierFilter === t ? "All" : t)}
+                    idleClass={`${meta.badgeClass} hover:brightness-95`}
+                    activeClass={TIER_CHIP[t].active}
+                  />
+                );
+              })}
+            </div>
+            <div role="group" aria-label="Filter coins by category" className="flex flex-wrap items-center gap-1.5">
+              <span className="mr-1 text-[11px] font-semibold text-slate-500">Category</span>
+              <FilterChip
+                label="All"
+                count={categoryCount("All")}
+                active={categoryFilter === "All"}
+                onClick={() => setCategoryFilter("All")}
+              />
+              {presentCategories.map((cat) => (
+                <FilterChip
+                  key={cat}
+                  label={cat}
+                  count={categoryCount(cat)}
+                  active={categoryFilter === cat}
+                  onClick={() => setCategoryFilter(categoryFilter === cat ? "All" : cat)}
+                />
+              ))}
+              {filtersActive && (
+                <button
+                  type="button"
+                  onClick={clearListFilters}
+                  className="ml-1 text-[11px] text-gray-500 underline hover:text-gray-800"
+                >
+                  Clear filters
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
         {monitoredLoading ? (
           <p className="text-sm text-gray-500">Loading…</p>
         ) : filteredMonitored.length === 0 ? (
           <p className="text-sm text-gray-500">
             {activeCoinFilter
               ? `No monitored coin matching "${activeCoinFilter}".`
-              : "No coins yet — select an option below to add one."}
+              : filtersActive
+                ? "No coins match these filters."
+                : "No coins yet — select an option below to add one."}
           </p>
         ) : (
-          <div className={`grid gap-4 ${modalMode ? "grid-cols-1 max-w-lg mx-auto" : "grid-cols-1 md:grid-cols-2 lg:grid-cols-3"}`}>
+          <div
+            className={`grid gap-4 ${
+              modalMode ? "grid-cols-1 max-w-lg mx-auto" : "grid-cols-1 md:grid-cols-2 lg:grid-cols-3"
+            }`}
+          >
             {filteredMonitored.map((coin) => (
-              <MonitoredCoinCard
-                      onSaved={loadMonitored}
-                key={coin.symbol}
-                coin={coin}
-                removeCoin={removeCoin}
-                setTracking={setTracking}
-                pendingSymbol={pendingSymbol}
-              />
+              <MonitoredCoinCard key={coin.symbol} coin={coin} showSpotLink={!modalMode} />
             ))}
           </div>
+        )}
+
+        {!modalMode && !monitoredLoading && filteredMonitored.length > 0 && (
+          <p className="mt-4 text-[11px] leading-snug text-gray-500">
+            Descriptions are reference notes from general knowledge, not live data. Related projects
+            show shared origin, host chain or sector risk, not measured price correlation.
+          </p>
         )}
       </section>
 
       {/* Action Choice Buttons + add panels (full page only) */}
       {!modalMode && (
-      <>
-      <section className="border-t border-gray-200 pt-6">
-        <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-3">Add Coins</p>
-        <div className="flex flex-wrap gap-3">
-          <button
-            type="button"
-            onClick={() => setActiveAddMode(activeAddMode === "manual" ? null : "manual")}
-            className={`px-4 py-2.5 rounded-lg text-xs font-bold transition border ${
-              activeAddMode === "manual"
-                ? "bg-brand-600 border-brand-600 text-white shadow-sm"
-                : "bg-white border-gray-300 text-gray-700 hover:bg-gray-50 shadow-sm"
-            }`}
-          >
-            ➕ Add a coin manually
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveAddMode(activeAddMode === "browse" ? null : "browse")}
-            className={`px-4 py-2.5 rounded-lg text-xs font-bold transition border ${
-              activeAddMode === "browse"
-                ? "bg-brand-600 border-brand-600 text-white shadow-sm"
-                : "bg-white border-gray-300 text-gray-700 hover:bg-gray-50 shadow-sm"
-            }`}
-          >
-            🔍 Browse Coins.ph symbols
-          </button>
-        </div>
-      </section>
+        <>
+          <section className="border-t border-gray-200 pt-6">
+            <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-3">Add Coins</p>
+            <div className="flex flex-wrap gap-3">
+              <button
+                type="button"
+                onClick={() => setActiveAddMode(activeAddMode === "manual" ? null : "manual")}
+                className={`px-4 py-2.5 rounded-lg text-xs font-bold transition border ${
+                  activeAddMode === "manual"
+                    ? "bg-brand-600 border-brand-600 text-white shadow-sm"
+                    : "bg-white border-gray-300 text-gray-700 hover:bg-gray-50 shadow-sm"
+                }`}
+              >
+                ➕ Add a coin manually
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveAddMode(activeAddMode === "browse" ? null : "browse")}
+                className={`px-4 py-2.5 rounded-lg text-xs font-bold transition border ${
+                  activeAddMode === "browse"
+                    ? "bg-brand-600 border-brand-600 text-white shadow-sm"
+                    : "bg-white border-gray-300 text-gray-700 hover:bg-gray-50 shadow-sm"
+                }`}
+              >
+                🔍 Browse Coins.ph symbols
+              </button>
+            </div>
+          </section>
 
-      {/* Manual Add Panel */}
-      {activeAddMode === "manual" && (
-        <section className="rounded-xl border border-gray-200 bg-white p-6 shadow-sm space-y-4">
-          <div className="flex items-center justify-between border-b border-gray-100 pb-3">
-            <h2 className="text-base font-bold text-gray-900">Add a coin manually</h2>
-            <button
-              type="button"
-              onClick={() => setActiveAddMode(null)}
-              className="rounded-md border border-gray-200 px-3 py-1 text-xs font-semibold text-gray-600 hover:bg-gray-100"
-            >
-              Cancel
-            </button>
-          </div>
-          <p className="text-xs text-gray-500">
-            Type its exact Coins.ph ticker symbol (e.g. <span className="font-mono">TXPHP</span>).
-          </p>
+          {/* Manual Add Panel */}
+          {activeAddMode === "manual" && (
+            <section className="rounded-xl border border-gray-200 bg-white p-6 shadow-sm space-y-4">
+              <div className="flex items-center justify-between border-b border-gray-100 pb-3">
+                <h2 className="text-base font-bold text-gray-900">Add a coin manually</h2>
+                <button
+                  type="button"
+                  onClick={() => setActiveAddMode(null)}
+                  className="rounded-md border border-gray-200 px-3 py-1 text-xs font-semibold text-gray-600 hover:bg-gray-100"
+                >
+                  Cancel
+                </button>
+              </div>
+              <p className="text-xs text-gray-500">
+                Type its exact Coins.ph ticker symbol (e.g. <span className="font-mono">TXPHP</span>).
+              </p>
 
-          <div className="flex flex-wrap items-end gap-3 pt-2">
-            <label className="flex flex-col gap-1 text-xs font-medium text-gray-600">
-              <span>Symbol</span>
-              <input
-                type="text"
-                value={manualSymbol}
-                onChange={(e) => setManualSymbol(e.target.value)}
-                placeholder="e.g. TXPHP"
-                className="w-32 rounded-md border border-gray-300 px-2 py-1.5 text-sm shadow-sm focus:border-brand-500 focus:outline-none focus:ring-1 focus:ring-brand-500"
-              />
-            </label>
-            <label className="flex flex-col gap-1 text-xs font-medium text-gray-600">
-              <span>Display name</span>
-              <input
-                type="text"
-                value={manualName}
-                onChange={(e) => setManualName(e.target.value)}
-                placeholder="e.g. TX"
-                className="w-32 rounded-md border border-gray-300 px-2 py-1.5 text-sm shadow-sm focus:border-brand-500 focus:outline-none focus:ring-1 focus:ring-brand-500"
-              />
-            </label>
-            <label className="flex flex-col gap-1 text-xs font-medium text-gray-600">
-              <span>Starting price (optional)</span>
-              <input
-                type="number"
-                inputMode="decimal"
-                min="0"
-                step="any"
-                value={manualPrice}
-                onChange={(e) => setManualPrice(e.target.value)}
-                placeholder="PHP, e.g. 5.20"
-                className="w-32 rounded-md border border-gray-300 px-2 py-1.5 text-sm shadow-sm focus:border-brand-500 focus:outline-none focus:ring-1 focus:ring-brand-500"
-              />
-            </label>
-            <button
-              type="button"
-              onClick={submitManualAdd}
-              disabled={pendingSymbol !== null}
-              className="rounded-md bg-brand-600 px-4 py-1.5 text-sm font-semibold text-white hover:bg-brand-700 disabled:opacity-50 shadow-sm"
-            >
-              {pendingSymbol !== null ? "Adding…" : "Add Coin"}
-            </button>
-          </div>
-          {manualFormError && <p className="text-xs font-medium text-red-700">{manualFormError}</p>}
-        </section>
-      )}
-
-      {/* Browse Symbols Panel */}
-      {activeAddMode === "browse" && (
-        <section className="rounded-xl border border-gray-200 bg-white p-6 shadow-sm space-y-4">
-          <div className="flex items-center justify-between border-b border-gray-100 pb-3">
-            <h2 className="text-base font-bold text-gray-900">Browse Coins.ph symbols</h2>
-            <button
-              type="button"
-              onClick={() => setActiveAddMode(null)}
-              className="rounded-md border border-gray-200 px-3 py-1 text-xs font-semibold text-gray-600 hover:bg-gray-100"
-            >
-              Cancel
-            </button>
-          </div>
-
-          <input
-            type="text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search e.g. BTC, ETH, PHP…"
-            className="w-full max-w-md rounded-md border border-gray-300 px-3 py-2 text-sm shadow-sm focus:border-brand-500 focus:outline-none focus:ring-1 focus:ring-brand-500"
-          />
-
-          {searchError && <AlertBanner variant="error" message={`Search failed: ${searchError}`} />}
-          {searchLoading && <p className="text-sm text-gray-500">Searching…</p>}
-
-          {!searchLoading && searchResults.length === 0 && (
-            <p className="text-sm text-gray-500">
-              {query ? "No matching symbols found." : "Type to search the full list of Coins.ph ticker symbols."}
-            </p>
+              <div className="flex flex-wrap items-end gap-3 pt-2">
+                <label className="flex flex-col gap-1 text-xs font-medium text-gray-600">
+                  <span>Symbol</span>
+                  <input
+                    type="text"
+                    value={manualSymbol}
+                    onChange={(e) => setManualSymbol(e.target.value)}
+                    placeholder="e.g. TXPHP"
+                    className="w-32 rounded-md border border-gray-300 px-2 py-1.5 text-sm shadow-sm focus:border-brand-500 focus:outline-none focus:ring-1 focus:ring-brand-500"
+                  />
+                </label>
+                <label className="flex flex-col gap-1 text-xs font-medium text-gray-600">
+                  <span>Display name</span>
+                  <input
+                    type="text"
+                    value={manualName}
+                    onChange={(e) => setManualName(e.target.value)}
+                    placeholder="e.g. TX"
+                    className="w-32 rounded-md border border-gray-300 px-2 py-1.5 text-sm shadow-sm focus:border-brand-500 focus:outline-none focus:ring-1 focus:ring-brand-500"
+                  />
+                </label>
+                <label className="flex flex-col gap-1 text-xs font-medium text-gray-600">
+                  <span>Starting price (optional)</span>
+                  <input
+                    type="number"
+                    inputMode="decimal"
+                    min="0"
+                    step="any"
+                    value={manualPrice}
+                    onChange={(e) => setManualPrice(e.target.value)}
+                    placeholder="PHP, e.g. 5.20"
+                    className="w-32 rounded-md border border-gray-300 px-2 py-1.5 text-sm shadow-sm focus:border-brand-500 focus:outline-none focus:ring-1 focus:ring-brand-500"
+                  />
+                </label>
+                <button
+                  type="button"
+                  onClick={submitManualAdd}
+                  disabled={pendingSymbol !== null}
+                  className="rounded-md bg-brand-600 px-4 py-1.5 text-sm font-semibold text-white hover:bg-brand-700 disabled:opacity-50 shadow-sm"
+                >
+                  {pendingSymbol !== null ? "Adding…" : "Add Coin"}
+                </button>
+              </div>
+              {manualFormError && <p className="text-xs font-medium text-red-700">{manualFormError}</p>}
+            </section>
           )}
 
-          <ul className="divide-y divide-gray-100 rounded-lg border border-gray-200 bg-gray-50 shadow-sm max-h-96 overflow-y-auto">
-            {searchResults.map((result, idx) => (
-              <li
-                key={`${result.symbol}-${idx}`}
-                className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 bg-white"
-              >
-                <div>
-                  <div className="text-sm font-medium text-gray-900">{result.symbol}</div>
-                  <div className="text-xs text-gray-500">Price: {formatRawPrice(result.price)}</div>
-                </div>
+          {/* Browse Symbols Panel */}
+          {activeAddMode === "browse" && (
+            <section className="rounded-xl border border-gray-200 bg-white p-6 shadow-sm space-y-4">
+              <div className="flex items-center justify-between border-b border-gray-100 pb-3">
+                <h2 className="text-base font-bold text-gray-900">Browse Coins.ph symbols</h2>
+                <button
+                  type="button"
+                  onClick={() => setActiveAddMode(null)}
+                  className="rounded-md border border-gray-200 px-3 py-1 text-xs font-semibold text-gray-600 hover:bg-gray-100"
+                >
+                  Cancel
+                </button>
+              </div>
 
-                {result.alreadyMonitored ? (
-                  <span className="rounded-full bg-green-100 px-3 py-1 text-xs font-semibold text-green-700">
-                    Monitored
-                  </span>
-                ) : (
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="text"
-                      value={nameOverrides[result.symbol] ?? result.suggestedName}
-                      onChange={(e) =>
-                        setNameOverrides((prev) => ({ ...prev, [result.symbol]: e.target.value }))
-                      }
-                      className="w-28 rounded-md border border-gray-300 px-2 py-1.5 text-xs shadow-sm focus:border-brand-500 focus:outline-none focus:ring-1 focus:ring-brand-500"
-                      aria-label={`Display name for ${result.symbol}`}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => addCoin(result.symbol, nameOverrides[result.symbol] ?? result.suggestedName)}
-                      disabled={pendingSymbol === result.symbol}
-                      className="rounded-md bg-brand-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-brand-700 disabled:opacity-50"
-                    >
-                      {pendingSymbol === result.symbol ? "Adding…" : "Add"}
-                    </button>
-                  </div>
-                )}
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-      </>
+              <input
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search e.g. BTC, ETH, PHP…"
+                aria-label="Search Coins.ph symbols"
+                className="w-full max-w-md rounded-md border border-gray-300 px-3 py-2 text-sm shadow-sm focus:border-brand-500 focus:outline-none focus:ring-1 focus:ring-brand-500"
+              />
+
+              {searchError && <AlertBanner variant="error" message={`Search failed: ${searchError}`} />}
+              {searchLoading && <p className="text-sm text-gray-500">Searching…</p>}
+
+              {!searchLoading && searchResults.length === 0 && (
+                <p className="text-sm text-gray-500">
+                  {query ? "No matching symbols found." : "Type to search the full list of Coins.ph ticker symbols."}
+                </p>
+              )}
+
+              <ul className="divide-y divide-gray-100 rounded-lg border border-gray-200 bg-gray-50 shadow-sm max-h-96 overflow-y-auto">
+                {searchResults.map((result, idx) => (
+                  <li
+                    key={`${result.symbol}-${idx}`}
+                    className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 bg-white"
+                  >
+                    <div>
+                      <div className="text-sm font-medium text-gray-900">{result.symbol}</div>
+                      <div className="text-xs text-gray-500">Price: {formatRawPrice(result.price)}</div>
+                    </div>
+
+                    {result.alreadyMonitored ? (
+                      <span className="rounded-full bg-green-100 px-3 py-1 text-xs font-semibold text-green-700">
+                        Monitored
+                      </span>
+                    ) : (
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={nameOverrides[result.symbol] ?? result.suggestedName}
+                          onChange={(e) =>
+                            setNameOverrides((prev) => ({ ...prev, [result.symbol]: e.target.value }))
+                          }
+                          className="w-28 rounded-md border border-gray-300 px-2 py-1.5 text-xs shadow-sm focus:border-brand-500 focus:outline-none focus:ring-1 focus:ring-brand-500"
+                          aria-label={`Display name for ${result.symbol}`}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => addCoin(result.symbol, nameOverrides[result.symbol] ?? result.suggestedName)}
+                          disabled={pendingSymbol === result.symbol}
+                          className="rounded-md bg-brand-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-brand-700 disabled:opacity-50"
+                        >
+                          {pendingSymbol === result.symbol ? "Adding…" : "Add"}
+                        </button>
+                      </div>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+        </>
       )}
     </div>
   );
