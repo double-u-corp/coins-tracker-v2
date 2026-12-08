@@ -10,6 +10,10 @@ import {
 } from "@/lib/holdMae";
 import HomeCoinWatchDates from "./HomeCoinWatchDates";
 import HomeMonitorBoard from "./HomeMonitorBoard";
+import HomeVenueScorecard, {
+  buildVenueScores,
+  type VenueScore,
+} from "./HomeVenueScorecard";
 import { useState, useEffect, useMemo } from "react";
 import AlertBanner from "@/components/AlertBanner";
 import { formatPhp } from "@/lib/format";
@@ -847,6 +851,7 @@ export default function HomeTable() {
 
   const [movePctBySymbol, setMovePctBySymbol] = useState<Record<string, number>>({});
   const [homeAnalyticsBySym, setHomeAnalyticsBySym] = useState<Record<string, CoinAnalytics>>({});
+  const [venueScores, setVenueScores] = useState<VenueScore[]>([]);
 
   const [directionCopied, setDirectionCopied] = useState(false);
   const [onHoldPromptCopied, setOnHoldPromptCopied] = useState(false);
@@ -988,8 +993,15 @@ export default function HomeTable() {
         if (cancelled || !data) return;
         const rows = buildCoinAnalytics(data.portfolio || [], data.transactions || []);
         const map: Record<string, CoinAnalytics> = {};
-        for (const r of rows) map[r.symbol.toUpperCase()] = r;
+        for (const r of rows) {
+          // Prefer portfolioKey when multiple venues share a symbol
+          const k = portfolioKey(r.symbol, r.venue || "coins_ph");
+          map[k] = r;
+          // Legacy symbol-only lookup (last venue wins) for older card paths
+          map[r.symbol.toUpperCase()] = r;
+        }
         setHomeAnalyticsBySym(map);
+        setVenueScores(buildVenueScores(rows));
       })
       .catch(() => {});
     return () => {
@@ -1147,6 +1159,9 @@ export default function HomeTable() {
           )}
         </div>
       )}
+
+      {/* Lifetime realized per venue (Coins.ph · Maya · GCash · GoTyme) */}
+      {!loading && <HomeVenueScorecard scores={venueScores} />}
 
       {/* Direction anchors — not trade ideas */}
       {!loading && (
@@ -1598,13 +1613,15 @@ export default function HomeTable() {
                   .filter((card) => !isForceClosedSym(card.symbol))
                   .map((card) => {
                   const sym = card.symbol.toUpperCase();
+                  const venue = normalizeVenue((card as { venue?: string }).venue);
+                  const bagKey = portfolioKey(sym, venue);
                   const coin =
                     allCoins.find((c) => c.symbol.toUpperCase() === sym) ||
                     coins.find((c) => c.symbol.toUpperCase() === sym);
-                  const an = homeAnalyticsBySym[sym];
+                  const an = homeAnalyticsBySym[bagKey] || homeAnalyticsBySym[sym];
                   const holdings =
                     an?.holdings ??
-                    Number(openHoldingsBySymbol?.[sym] ?? 0) ??
+                    Number(openHoldingsBySymbol?.[bagKey] ?? openHoldingsBySymbol?.[sym] ?? 0) ??
                     0;
                   // Same source as Spot: last poll on Coin summary — NOT portfolio live fetch
                   // (portfolio can differ from Coins.ph poll and made Home look "wrong").
