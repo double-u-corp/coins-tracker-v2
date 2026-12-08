@@ -196,6 +196,26 @@ const INFO_BY_BASE: Record<string, CoinInfo> = {
       { base: "POL", why: "EVM sidechain / L2 family competition" },
     ],
   },
+  TIA: {
+    category: "Layer 1",
+    tagline: "Modular data-availability layer for other chains",
+    what: "Celestia publishes and samples data so rollups and app-chains can verify availability without running full nodes. TIA is used for fees and staking.",
+    risk: "Short history versus older L1s; competition from Ethereum DA and other modular stacks; token capture depends on real rollup demand.",
+    related: [
+      { base: "STRK", why: "ZK / modular scaling stack competition" },
+      { base: "ETH", why: "Ethereum DA / blob competition" },
+    ],
+  },
+  XTZ: {
+    category: "Layer 1",
+    tagline: "Long-running proof-of-stake L1 with on-chain governance",
+    what: "Tezos emphasizes formal methods, self-amendment and baking (staking). XTZ pays fees and is staked by bakers.",
+    risk: "Declining mindshare versus SOL / ETH ecosystems; weak retail narrative despite longevity.",
+    related: [
+      { base: "ADA", why: "Research-heavy PoS L1 positioning" },
+      { base: "ALGO", why: "Older PoS L1 with enterprise / research tilt" },
+    ],
+  },
 
   // ── Payments ──────────────────────────────────────────────────────────
   XRP: {

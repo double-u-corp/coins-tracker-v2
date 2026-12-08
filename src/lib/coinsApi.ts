@@ -45,6 +45,8 @@ const CMC_FALLBACK_BASES = new Set([
   "CRO", // Cronos — CMC USD→PHP if Coins.ph CROPHP missing/unreliable
   "QNT", // Quant — CMC USD→PHP if Coins.ph QNTPHP missing/unreliable
   "STRK", // Starknet — CMC USD→PHP if Coins.ph STRKPHP missing/unreliable
+  "TIA", // Celestia — CMC USD→PHP if Coins.ph TIAPHP missing/unreliable
+  "XTZ", // Tezos — CMC USD→PHP if Coins.ph XTZPHP missing/unreliable
 ]);
 
 async function fetchUsdToPhpRate(): Promise<number> {
