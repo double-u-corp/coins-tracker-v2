@@ -118,6 +118,11 @@ type DayFlowSummary = {
   label: string;
   upSharePct: number;
   avgSignedPct: number;
+  /** buy-lean if upShare >= 55, sell-lean if <= 45, else mixed */
+  lean: "buy-lean" | "sell-lean" | "mixed";
+  sampleCount: number;
+  /** Hottest Manila slot for this weekday inside the selected 7/14/28 window */
+  hottestSlot: { hour: number; label: string; avgAbsPct: number; sampleCount: number } | null;
   /** Coins that most often rise this weekday */
   topBuyLeanCoins: { symbol: string; name: string; upSharePct: number; samples: number }[];
   /** Coins that most often fall this weekday */
@@ -158,7 +163,7 @@ type ResponseBody = {
   topWindowLosers: Coin2dMover[];
   /** Net % over the full activity window — best first */
   topWindowGainers: Coin2dMover[];
-  /** Weekdays sorted most buy-lean (high % up) → most sell-lean */
+  /** Weekdays Mon→Sun for selected 7/14/28 window */
   dayFlow: DayFlowSummary[];
   /** Coins with clearest buy-lean day (need enough samples) */
   coinsBuyLean: CoinWeekdayBias[];
@@ -178,6 +183,8 @@ type ResponseBody = {
     }[];
   }[];
   guidance: string[];
+  /** 10+ rotation lines for this window only — Home activity Did-you-know pool */
+  didYouKnow: string[];
   fromCache?: boolean;
   cacheUpdatedAt?: string | null;
 };
@@ -268,14 +275,23 @@ export default async function handler(
       const cached = await prisma.catalystLog.findUnique({ where: { promptId: cacheKey } });
       if (cached?.response) {
         const parsed = JSON.parse(cached.response) as ResponseBody;
-        if (parsed && Array.isArray(parsed.slots)) {
+        // Require dayFlow + didYouKnow so old caches without tips are not served as "complete"
+        if (
+          parsed &&
+          Array.isArray(parsed.dayFlow) &&
+          parsed.dayFlow.length > 0 &&
+          Array.isArray(parsed.didYouKnow) &&
+          parsed.didYouKnow.length >= 5
+        ) {
           return res.status(200).json({
             ...parsed,
             days,
             fromCache: true,
-            cacheUpdatedAt: cached.updatedAt?.toISOString?.() ?? cached.createdAt?.toISOString?.() ?? null,
+            cacheUpdatedAt:
+              cached.updatedAt?.toISOString?.() ?? cached.createdAt?.toISOString?.() ?? null,
           });
         }
+        // Stale / incomplete cache → fall through only when force; without force return empty tips hint
       }
     } catch {
       /* fall through to empty */
@@ -291,8 +307,8 @@ export default async function handler(
       quietestWeekday: null,
       strongestUpSlot: null,
       strongestDownSlot: null,
-      strongestUpWeekday: null,
       strongestDownWeekday: null,
+      strongestUpWeekday: null,
       topMoversByHotSlot: [],
       userFills: [],
       fillAlignment: null,
@@ -303,7 +319,12 @@ export default async function handler(
       coinsBuyLean: [],
       coinsSellLean: [],
       coinWeekdayTable: [],
-      guidance: ["No cached analysis for this range. Click Run analysis on Timing."],
+      guidance: [
+        "No cached analysis for this range. Run Full weekly analysis on Timing (computes 7d / 14d / 28d).",
+      ],
+      didYouKnow: [
+        "No Did-you-know yet for this window — run Full weekly analysis once (needs force recompute).",
+      ],
       fromCache: true,
       cacheUpdatedAt: null,
     });
@@ -335,6 +356,13 @@ export default async function handler(
   /** weekday -> symbol -> signed % moves */
   const signedByWeekdayCoin = new Map<number, Map<string, number[]>>();
   for (let d = 0; d <= 6; d++) signedByWeekdayCoin.set(d, new Map());
+  /** weekday -> slot hour -> abs % moves (hottest time per day inside window) */
+  const absByWeekdaySlot = new Map<number, Map<number, number[]>>();
+  for (let d = 0; d <= 6; d++) {
+    const m = new Map<number, number[]>();
+    for (const h of SLOT_HOURS) m.set(h, []);
+    absByWeekdaySlot.set(d, m);
+  }
 
   const since2d = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
   const movers2dRaw: {
@@ -445,6 +473,7 @@ export default async function handler(
       const wdCoin = signedByWeekdayCoin.get(weekday)!;
       if (!wdCoin.has(coin.symbol)) wdCoin.set(coin.symbol, []);
       wdCoin.get(coin.symbol)!.push(signedPct);
+      absByWeekdaySlot.get(weekday)?.get(slot)?.push(absPct);
     }
   }
 
@@ -572,6 +601,7 @@ export default async function handler(
   const nameBySym = new Map(coins.map((c) => [c.symbol, c.name]));
   const MIN_COIN_SAMPLES = 8;
 
+  const skipMajorsDay = new Set(["BTCPHP", "ETHPHP", "XAUTPHP", "BTC", "ETH", "XAUT"]);
   const dayFlow: DayFlowSummary[] = [1, 2, 3, 4, 5, 6, 0]
     .map((d) => {
       const wd = weekdays.find((w) => w.day === d);
@@ -590,10 +620,10 @@ export default async function handler(
             avgSignedPct: Number(avgSigned.toFixed(3)),
           };
         })
-        .filter((c) => c.samples >= MIN_COIN_SAMPLES);
+        .filter((c) => c.samples >= MIN_COIN_SAMPLES && !skipMajorsDay.has(c.symbol.toUpperCase()));
 
+      // Always top 5 rising / top 5 falling that weekday (UI is binary buy/sell only)
       const topBuyLeanCoins = [...coinStats]
-        .filter((c) => c.upSharePct >= 55)
         .sort((a, b) => b.upSharePct - a.upSharePct || b.avgSignedPct - a.avgSignedPct)
         .slice(0, 5)
         .map(({ symbol, name, upSharePct, samples }) => ({
@@ -604,7 +634,6 @@ export default async function handler(
         }));
 
       const topSellLeanCoins = [...coinStats]
-        .filter((c) => c.upSharePct <= 45)
         .sort((a, b) => a.upSharePct - b.upSharePct || a.avgSignedPct - b.avgSignedPct)
         .slice(0, 5)
         .map(({ symbol, name, upSharePct, samples }) => ({
@@ -620,19 +649,44 @@ export default async function handler(
           ? Number((signed.reduce((a: number, b: number) => a + b, 0) / signed.length).toFixed(3))
           : 0;
 
+      // Binary: majority of 3h prints up → buy lean; otherwise sell lean (no mixed)
+      const lean: DayFlowSummary["lean"] = wd.upSharePct >= 50 ? "buy-lean" : "sell-lean";
+
+      let hottestSlot: DayFlowSummary["hottestSlot"] = null;
+      const slotMap = absByWeekdaySlot.get(d);
+      if (slotMap) {
+        let bestAvg = -1;
+        for (const h of SLOT_HOURS) {
+          const samples = slotMap.get(h) || [];
+          if (samples.length < 4) continue;
+          const avg = samples.reduce((a, b) => a + b, 0) / samples.length;
+          if (avg > bestAvg) {
+            bestAvg = avg;
+            hottestSlot = {
+              hour: h,
+              label: SLOT_LABELS[h] || `${h}:05`,
+              avgAbsPct: Number(avg.toFixed(3)),
+              sampleCount: samples.length,
+            };
+          }
+        }
+      }
+
       return {
         day: d,
         label: wd.label,
         upSharePct: wd.upSharePct,
         avgSignedPct,
+        lean,
+        sampleCount: wd.sampleCount,
+        hottestSlot,
         topBuyLeanCoins,
         topSellLeanCoins,
       };
     })
     .filter(Boolean) as DayFlowSummary[];
 
-  // Sort dayFlow: strongest buy days first
-  dayFlow.sort((a, b) => b.upSharePct - a.upSharePct);
+  // Mon → Sun display order (already mapped as 1..6,0)
 
   // Per coin: pick best buy-lean day and best sell-lean day
   const coinBestBuy: CoinWeekdayBias[] = [];
@@ -741,8 +795,9 @@ export default async function handler(
     `Macro catalysts (FOMC, CPI, NFP, PCE) often cluster in US hours → 8:05 PM–2:05 AM Manila can spike both ways. Check Home → Macro watch around those dates — correlation is situational, not a rule.`
   );
   if (dayFlow.length) {
-    const bestBuy = dayFlow[0];
-    const bestSell = dayFlow[dayFlow.length - 1];
+    const byUp = [...dayFlow].sort((a, b) => b.upSharePct - a.upSharePct);
+    const bestBuy = byUp[0];
+    const bestSell = byUp[byUp.length - 1];
     guidance.push(
       `Across the book, Manila ${bestBuy.label} leans most UP (${bestBuy.upSharePct}% of prints up, avg signed ${bestBuy.avgSignedPct}%). ${bestSell.label} leans most DOWN (${bestSell.upSharePct}% up).`
     );
@@ -887,6 +942,56 @@ export default async function handler(
     if (userFills.length) guidance.push(line);
   }
 
+  /** 10+ tips scoped to this 7/14/28 window for Home activity rotation */
+  const didYouKnow: string[] = [];
+  for (const d of dayFlow) {
+    const leanWord =
+      d.lean === "buy-lean" ? "BUY-lean (more greens)" : d.lean === "sell-lean" ? "SELL-lean (more reds)" : "mixed";
+    didYouKnow.push(
+      `${days}d · ${d.label}: ${leanWord} — ${d.upSharePct}% of book prints up (avg signed ${d.avgSignedPct}%). Not a signal.`
+    );
+    if (d.hottestSlot) {
+      didYouKnow.push(
+        `${days}d · ${d.label} hottest slot: ${d.hottestSlot.label} (avg |move| ${d.hottestSlot.avgAbsPct}%). Watch activity, not direction.`
+      );
+    }
+    if (d.topBuyLeanCoins[0]) {
+      didYouKnow.push(
+        `${days}d · ${d.label} often up: ${d.topBuyLeanCoins
+          .slice(0, 3)
+          .map((c) => `${c.name} ${c.upSharePct}%`)
+          .join(", ")}.`
+      );
+    }
+    if (d.topSellLeanCoins[0]) {
+      didYouKnow.push(
+        `${days}d · ${d.label} often down: ${d.topSellLeanCoins
+          .slice(0, 3)
+          .map((c) => `${c.name} ${c.upSharePct}% up`)
+          .join(", ")}.`
+      );
+    }
+  }
+  if (hottestSlot) {
+    didYouKnow.push(
+      `${days}d · Book-wide hottest poll: ${hottestSlot.label} — avg |move| ${hottestSlot.avgAbsPct}%. Confirm on Spot before acting.`
+    );
+  }
+  if (quietestSlot) {
+    didYouKnow.push(
+      `${days}d · Quietest poll: ${quietestSlot.label} — avg |move| ${quietestSlot.avgAbsPct}%. Often better for limit staging.`
+    );
+  }
+  for (const g of guidance) {
+    if (didYouKnow.length >= 36) break;
+    if (!didYouKnow.includes(g)) didYouKnow.push(g);
+  }
+  while (didYouKnow.length < 10) {
+    didYouKnow.push(
+      `${days}d · Hot windows mean more movement to watch — not automatic buys/sells. Manila times; alts only in coin lists.`
+    );
+  }
+
   const body: ResponseBody = {
     days,
     generatedAt: new Date().toISOString(),
@@ -914,6 +1019,7 @@ export default async function handler(
     coinsSellLean,
     coinWeekdayTable,
     guidance,
+    didYouKnow,
     fromCache: false,
     cacheUpdatedAt: new Date().toISOString(),
   };

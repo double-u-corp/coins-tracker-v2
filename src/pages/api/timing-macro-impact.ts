@@ -32,12 +32,18 @@ type MeetingImpact = {
   summary: string;
   /** Largest |moves| among alts for the card table */
   topMoves: CoinMove[];
+  /** Top 8 alts up 24h after event */
+  topUp24h: CoinMove[];
+  /** Top 8 alts down 24h after event */
+  topDown24h: CoinMove[];
 };
 
 type Store = {
   generatedAt: string;
   meetings: MeetingImpact[];
   tips: string[];
+  /** Tips grouped by event family for Timing tabs + Home macro Did-you-know */
+  tipsByType: Record<string, string[]>;
 };
 
 function dayKeyManila(d: Date): string {
@@ -80,8 +86,9 @@ function familyOf(e: MacroEvent): string {
   if (/PCE/i.test(title)) return "PCE";
   if (/FOMC|rate decision|federal reserve/i.test(title)) return "FOMC";
   if (/PPI|producer price/i.test(title)) return "PPI";
+  if (/GDP|gross domestic/i.test(title)) return "GDP";
   const t = String(e.type || "OTHER").toUpperCase();
-  if (["CPI", "NFP", "PCE", "FOMC", "PPI"].includes(t)) return t;
+  if (["CPI", "NFP", "PCE", "FOMC", "PPI", "GDP"].includes(t)) return t;
   return t || "OTHER";
 }
 
@@ -117,7 +124,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
         meetings: [],
         tips: [],
         fromCache: true,
-        message: "No macro impact analysis yet. Click “Last CPI/NFP/FOMC impact” on Timing.",
+        message: "No macro impact analysis yet. Run Full weekly analysis on Timing.",
       });
     }
 
@@ -129,7 +136,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     const macroLog = await prisma.catalystLog.findUnique({ where: { promptId: MACRO_ID } });
     const events = parseEvents(macroLog?.response);
     const today = dayKeyManila(new Date());
-    const keyword = /CPI|NFP|PCE|FOMC|PPI|payroll|inflation|jobs|rate decision/i;
+    const keyword = /CPI|NFP|PCE|FOMC|PPI|GDP|payroll|inflation|jobs|rate decision|gross domestic/i;
 
     const past = events
       .map((e) => {
@@ -140,7 +147,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
         (e) =>
           e._date &&
           e._date < today &&
-          (["CPI", "NFP", "PCE", "FOMC", "PPI"].includes(e._family) || keyword.test(e.title || ""))
+          (["CPI", "NFP", "PCE", "FOMC", "PPI", "GDP"].includes(e._family) || keyword.test(e.title || ""))
       )
       .sort((a, b) => b._date.localeCompare(a._date));
 
@@ -154,7 +161,10 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     const selected = [...byType.values()].flat();
 
     const coins = (
-      await prisma.coin.findMany({ select: { id: true, symbol: true, name: true } })
+      await prisma.coin.findMany({
+        where: { trackingEnabled: true },
+        select: { id: true, symbol: true, name: true },
+      })
     ).filter((c) => !EXCLUDE_SYMBOLS.has(c.symbol.toUpperCase()));
 
     const meetings: MeetingImpact[] = [];
@@ -234,6 +244,16 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       }
 
       if (signed24.length >= 3 || signed72.length >= 3) {
+        const with24 = coinMoves.filter((c) => c.pct24h != null);
+        const topUp24h = [...with24]
+          .filter((c) => (c.pct24h as number) > 0)
+          .sort((a, b) => (b.pct24h as number) - (a.pct24h as number))
+          .slice(0, 8);
+        const topDown24h = [...with24]
+          .filter((c) => (c.pct24h as number) < 0)
+          .sort((a, b) => (a.pct24h as number) - (b.pct24h as number))
+          .slice(0, 8);
+
         meetings.push({
           type: ev._family,
           title: ev.title || ev._family,
@@ -246,38 +266,84 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
           regime24h: reg,
           summary,
           topMoves,
+          topUp24h,
+          topDown24h,
         });
       }
     }
 
-    // Newest first; keep only last 4 meetings (storage + UI stay light)
+    // Keep last 2 per family (do NOT global-slice to 4 — that dropped FOMC when CPI/NFP filled the slot)
     meetings.sort((a, b) => b.date.localeCompare(a.date));
-    const kept = meetings.slice(0, 4).map((m) => ({
-      ...m,
-      // Cap table size in DB
-      topMoves: (m.topMoves || []).slice(0, 5),
-    }));
+    const families = ["CPI", "NFP", "FOMC", "PCE", "PPI", "GDP"] as const;
+    const kept: MeetingImpact[] = [];
+    for (const fam of families) {
+      const rows = meetings.filter((m) => m.type === fam).slice(0, 2);
+      for (const m of rows) {
+        kept.push({
+          ...m,
+          topMoves: (m.topMoves || []).slice(0, 8),
+          topUp24h: (m.topUp24h || []).slice(0, 8),
+          topDown24h: (m.topDown24h || []).slice(0, 8),
+        });
+      }
+    }
+    kept.sort((a, b) => b.date.localeCompare(a.date));
 
     const tips: string[] = [];
+    const tipsByType: Record<string, string[]> = {};
     for (const fam of ["CPI", "NFP", "PCE", "FOMC", "PPI"]) {
       const rows = kept.filter((m) => m.type === fam).slice(0, 2);
+      const famTips: string[] = [];
       if (rows.length >= 2) {
         const avgDown = (rows[0].downShare24h + rows[1].downShare24h) / 2;
         const avgMove = (rows[0].avgSigned24h + rows[1].avgSigned24h) / 2;
-        tips.push(
-          `Last two ${fam} (${rows[1].date} & ${rows[0].date}): ~${avgDown.toFixed(0)}% of alts down 24h after (avg ${avgMove.toFixed(2)}%). Alts only — not a trade rule.`
+        const line = `Last two ${fam} (${rows[1].date} & ${rows[0].date}): ~${avgDown.toFixed(0)}% of alts down 24h after (avg ${avgMove.toFixed(2)}%). Alts only — not a trade rule.`;
+        tips.push(line);
+        famTips.push(line);
+        famTips.push(
+          `After ${fam} ${rows[0].date}: ${rows[0].regime24h} · 24h ↓${rows[0].downShare24h}% (avg ${rows[0].avgSigned24h}%).`
         );
+        famTips.push(
+          `After ${fam} ${rows[1].date}: ${rows[1].regime24h} · 24h ↓${rows[1].downShare24h}% (avg ${rows[1].avgSigned24h}%).`
+        );
+        const up0 = rows[0].topUp24h?.[0];
+        const dn0 = rows[0].topDown24h?.[0];
+        if (up0?.pct24h != null) {
+          famTips.push(
+            `${fam} ${rows[0].date}: strongest alt up 24h was ${up0.name} (${up0.pct24h.toFixed(1)}%).`
+          );
+        }
+        if (dn0?.pct24h != null) {
+          famTips.push(
+            `${fam} ${rows[0].date}: strongest alt down 24h was ${dn0.name} (${dn0.pct24h.toFixed(1)}%).`
+          );
+        }
+        famTips.push(`${fam}: past two regimes ${rows[1].regime24h} → ${rows[0].regime24h} (older → newer).`);
+        famTips.push("Macro impact is path of your alt book only — not official print numbers.");
+        famTips.push("Not a buy/sell signal. Confirm on Spot; size down if you trade through the print.");
+        famTips.push("BTC / ETH / XAUT excluded from these alt tables.");
+        while (famTips.length < 10) {
+          famTips.push(
+            `${fam}: more history improves the last-2 pattern read — keep past dates in Macro watch.`
+          );
+        }
       } else if (rows.length === 1) {
         const r = rows[0];
-        tips.push(
-          `After ${fam} on ${r.date}: ${r.downShare24h.toFixed(0)}% of alts down in 24h (avg ${r.avgSigned24h.toFixed(2)}%). Alts only — confirm on Spot.`
-        );
+        const line = `After ${fam} on ${r.date}: ${r.downShare24h.toFixed(0)}% of alts down in 24h (avg ${r.avgSigned24h.toFixed(2)}%). Alts only — confirm on Spot.`;
+        tips.push(line);
+        famTips.push(line);
+        famTips.push(`${fam} ${r.date} regime: ${r.regime24h}.`);
+        famTips.push("Only one past event in store — need a second to compare repeat behavior.");
+        while (famTips.length < 10) {
+          famTips.push(`${fam}: run Full weekly analysis after each new past macro date.`);
+        }
       }
+      if (famTips.length) tipsByType[fam] = famTips;
     }
 
     if (!kept.length) {
       tips.push(
-        "No past CPI/NFP/FOMC/PCE with enough alt poll history yet. Keep Macro watch dates, then re-run impact."
+        "No past CPI/NFP/FOMC/PCE with enough alt poll history yet. Keep Macro watch dates, then re-run Full weekly analysis."
       );
     }
 
@@ -285,6 +351,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       generatedAt: new Date().toISOString(),
       meetings: kept,
       tips,
+      tipsByType,
     };
 
     await prisma.catalystLog.upsert({
