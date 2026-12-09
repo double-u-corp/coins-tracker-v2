@@ -14,12 +14,26 @@ type DayFlowSummary = {
   topSellLeanCoins: { symbol: string; name: string; upSharePct: number; samples: number }[];
 };
 
+type CoinWeekdayRow = {
+  symbol: string;
+  name: string;
+  days: {
+    day: number;
+    dayLabel: string;
+    samples: number;
+    upSharePct: number;
+    avgSignedPct: number;
+    lean: "buy-lean" | "sell-lean" | "mixed";
+  }[];
+};
+
 type TimingResponse = {
   days: number;
   generatedAt: string;
   dayFlow?: DayFlowSummary[];
   guidance?: string[];
   didYouKnow?: string[];
+  coinWeekdayTable?: CoinWeekdayRow[];
   hottestSlot?: { label: string; avgAbsPct: number } | null;
   quietestSlot?: { label: string; avgAbsPct: number } | null;
   hottestWeekday?: { label: string; avgAbsPct: number; upSharePct?: number } | null;
@@ -109,20 +123,22 @@ export default function SwingTimingView() {
   const [macroLoading, setMacroLoading] = useState(false);
 
   const [carouselIdx, setCarouselIdx] = useState(0);
+  /** Empty = book view; set = single-coin activity (no summary / did-you-know) */
+  const [coinFilter, setCoinFilter] = useState<string>("");
 
   const data = dataByDays[days] || null;
 
   const loadDays = useCallback(async (d: DaysOpt, force = false) => {
     const cacheKey = `${CACHE_PREFIX}-${d}`;
     if (!force) {
+      // readPollCache returns T | null (the payload itself — not { data: T })
       const cached = readPollCache<TimingResponse>(cacheKey);
-      // Only trust client cache if Did-you-know is present (old caches were incomplete)
       if (
-        cached?.data?.dayFlow?.length &&
-        Array.isArray(cached.data.didYouKnow) &&
-        cached.data.didYouKnow.length >= 5
+        cached?.dayFlow?.length &&
+        Array.isArray(cached.didYouKnow) &&
+        cached.didYouKnow.length >= 5
       ) {
-        setDataByDays((prev) => ({ ...prev, [d]: { ...cached.data, fromCache: true } }));
+        setDataByDays((prev) => ({ ...prev, [d]: { ...cached, fromCache: true } }));
         return;
       }
     }
@@ -130,10 +146,9 @@ export default function SwingTimingView() {
     setError(null);
     try {
       // force=1 required — API does not recompute 7/14/28 without it
-      const q = force
-        ? `days=${d}&force=1&_=${Date.now()}`
-        : `days=${d}&force=1&_=${Date.now()}`;
-      const res = await fetch(`/api/swing-timing?${q}`, { cache: "no-store" });
+      const res = await fetch(`/api/swing-timing?days=${d}&force=1&_=${Date.now()}`, {
+        cache: "no-store",
+      });
       const json = (await res.json()) as TimingResponse & { error?: string };
       if (!res.ok) throw new Error(json.error || "Failed to load timing");
       setDataByDays((prev) => ({ ...prev, [d]: json }));
@@ -359,7 +374,72 @@ export default function SwingTimingView() {
   // Mobile carousel bound
   useEffect(() => {
     setCarouselIdx(0);
-  }, [days]);
+  }, [days, coinFilter]);
+
+  /** Coin options for filter — prefer 28d table, else any loaded window */
+  const coinOptions = useMemo(() => {
+    const table =
+      dataByDays[28]?.coinWeekdayTable ||
+      dataByDays[14]?.coinWeekdayTable ||
+      dataByDays[7]?.coinWeekdayTable ||
+      data?.coinWeekdayTable ||
+      [];
+    return [...table].sort((a, b) => a.name.localeCompare(b.name));
+  }, [dataByDays, data?.coinWeekdayTable]);
+
+  /** When filtering a coin: ensure 7/14/28 are loaded for comparison */
+  useEffect(() => {
+    if (!coinFilter) return;
+    for (const d of DAYS_OPTIONS) {
+      if (!dataByDays[d]?.coinWeekdayTable?.length) {
+        void loadDays(d, false);
+      }
+    }
+  }, [coinFilter, dataByDays, loadDays]);
+
+  const coinFilterActive = Boolean(coinFilter);
+
+  /** Per-window weekday cards for selected coin (binary buy/sell) */
+  const coinDayCardsByWindow = useMemo(() => {
+    if (!coinFilter) return null;
+    const order = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+    const out: Partial<
+      Record<
+        DaysOpt,
+        {
+          label: string;
+          lean: "buy-lean" | "sell-lean";
+          upSharePct: number;
+          avgSignedPct: number;
+          samples: number;
+        }[]
+      >
+    > = {};
+    for (const d of DAYS_OPTIONS) {
+      const row = dataByDays[d]?.coinWeekdayTable?.find(
+        (c) => c.symbol.toUpperCase() === coinFilter.toUpperCase()
+      );
+      if (!row) {
+        out[d] = [];
+        continue;
+      }
+      const cards = row.days.map((day) => ({
+        label: day.dayLabel,
+        lean: binaryLean(day.upSharePct),
+        upSharePct: day.upSharePct,
+        avgSignedPct: day.avgSignedPct,
+        samples: day.samples,
+      }));
+      cards.sort((a, b) => order.indexOf(a.label) - order.indexOf(b.label));
+      out[d] = cards;
+    }
+    return out;
+  }, [coinFilter, dataByDays]);
+
+  const selectedCoinMeta = useMemo(() => {
+    if (!coinFilter) return null;
+    return coinOptions.find((c) => c.symbol.toUpperCase() === coinFilter.toUpperCase()) || null;
+  }, [coinFilter, coinOptions]);
 
   return (
     <div className="mx-auto max-w-6xl space-y-6 px-3 py-4 sm:px-4">
@@ -367,8 +447,8 @@ export default function SwingTimingView() {
         <h1 className="text-xl font-extrabold text-slate-900 sm:text-2xl">Timing</h1>
         <p className="text-sm text-slate-600">
           Two blocks only: <strong>activity window</strong> (7 / 14 / 28) and{" "}
-          <strong>macro event context</strong> (NFP / CPI / FOMC). Not buy/sell signals — confirm on
-          Spot.
+          <strong>macro event context</strong> (NFP / CPI / PCE / FOMC). Not buy/sell signals —
+          confirm on Spot.
         </p>
         <div className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-950">
           <p className="font-bold">Monday ~08:20 Manila</p>
@@ -390,54 +470,149 @@ export default function SwingTimingView() {
 
       {/* ═══ Component 1 — Activity ═══ */}
       <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-end justify-between gap-2">
           <div>
             <h2 className="text-base font-extrabold text-slate-900">1 · Activity window</h2>
             <p className="text-xs text-slate-500">
               From your 3h polls · tracked coins only · Manila weekdays
             </p>
           </div>
-          <button
-            type="button"
-            disabled={fullRunning}
-            onClick={() => void runFullWeeklyAnalysis()}
-            className="rounded-lg bg-indigo-600 px-3 py-2 text-sm font-bold text-white hover:bg-indigo-700 disabled:opacity-60"
-            title="Run every Monday ~08:20 Manila"
-          >
-            {fullRunning ? "Running 7 / 14 / 28 + macro…" : "📅 Full weekly analysis"}
-          </button>
-        </div>
-
-        <div className="mt-3 flex flex-wrap gap-1.5">
-          {DAYS_OPTIONS.map((d) => (
+          <div className="flex flex-wrap items-center gap-2">
+            {/* <label className="flex flex-col gap-0.5 text-[10px] font-bold uppercase text-slate-500">
+              Coin */}
+              <select
+                value={coinFilter}
+                onChange={(e) => setCoinFilter(e.target.value)}
+                className="min-w-[9.5rem] rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-sm font-semibold text-slate-900"
+              >
+                <option value="">All coins (book)</option>
+                {coinOptions.map((c) => (
+                  <option key={c.symbol} value={c.symbol}>
+                    {c.name} ({baseSym(c.symbol)})
+                  </option>
+                ))}
+              </select>
+            {/* </label> */}
+            {coinFilterActive && (
+              <button
+                type="button"
+                onClick={() => setCoinFilter("")}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-bold text-slate-800 hover:bg-slate-50"
+              >
+                Clear
+              </button>
+            )}
             <button
-              key={d}
               type="button"
-              onClick={() => setDays(d)}
-              className={`rounded-full border px-3 py-1 text-xs font-bold transition ${
-                days === d
-                  ? "border-indigo-600 bg-indigo-600 text-white"
-                  : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
-              }`}
+              disabled={fullRunning}
+              onClick={() => void runFullWeeklyAnalysis()}
+              className="rounded-lg bg-indigo-600 px-3 py-2 text-sm font-bold text-white hover:bg-indigo-700 disabled:opacity-60"
+              title="Run every Monday ~08:20 Manila"
             >
-              {d}d
+              {fullRunning ? "Running 7 / 14 / 28 + macro…" : "📅 Full weekly analysis"}
             </button>
-          ))}
-          {data?.generatedAt && (
-            <span className="self-center text-[10px] text-slate-500">
-              {data.fromCache ? "Cache · " : ""}
-              {new Date(data.generatedAt).toLocaleString(undefined, { timeZone: "Asia/Manila" })}{" "}
-              MNL
-            </span>
-          )}
+          </div>
         </div>
 
-        {loading && !data && (
+        {!coinFilterActive && (
+          <div className="mt-3 flex flex-wrap gap-1.5">
+            {DAYS_OPTIONS.map((d) => (
+              <button
+                key={d}
+                type="button"
+                onClick={() => setDays(d)}
+                className={`rounded-full border px-3 py-1 text-xs font-bold transition ${
+                  days === d
+                    ? "border-indigo-600 bg-indigo-600 text-white"
+                    : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
+                }`}
+              >
+                {d}d
+              </button>
+            ))}
+            {data?.generatedAt && (
+              <span className="self-center text-[10px] text-slate-500">
+                {data.fromCache ? "Cache · " : ""}
+                {new Date(data.generatedAt).toLocaleString(undefined, { timeZone: "Asia/Manila" })}{" "}
+                MNL
+              </span>
+            )}
+          </div>
+        )}
+
+        {loading && !data && !coinFilterActive && (
           <p className="mt-4 text-sm text-slate-500">Loading {days}d activity…</p>
         )}
 
-        {/* Weekday cards — grid desktop, carousel mobile */}
-        {dayFlow.length > 0 && (
+        {/* Single-coin filter: 7d / 14d / 28d status only — no book summary / did-you-know */}
+        {coinFilterActive && (
+          <div className="mt-4 space-y-4">
+            <div className="rounded-lg border border-indigo-200 bg-indigo-50/70 px-3 py-2">
+              <p className="text-sm font-extrabold text-indigo-950">
+                {selectedCoinMeta?.name || baseSym(coinFilter)}{" "}
+                <span className="font-mono text-xs font-semibold text-indigo-700">
+                  {coinFilter}
+                </span>
+              </p>
+              <p className="text-[11px] text-indigo-900/80">
+                BUY if ≥50% of that weekday’s 3h prints were up; else SELL. Awareness only — confirm
+                on Spot. Summary & Did-you-know hidden while filtered.
+              </p>
+            </div>
+            {DAYS_OPTIONS.map((d) => {
+              const cards = coinDayCardsByWindow?.[d] || [];
+              const buyN = cards.filter((c) => c.lean === "buy-lean").length;
+              const sellN = cards.filter((c) => c.lean === "sell-lean").length;
+              return (
+                <div key={d} className="rounded-xl border border-slate-200 bg-slate-50/50 p-3">
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-extrabold text-slate-900">{d}-day window</h3>
+                    <p className="text-[11px] font-semibold text-slate-600">
+                      {cards.length ? (
+                        <>
+                          <span className="text-emerald-700">{buyN} BUY</span>
+                          {" · "}
+                          <span className="text-rose-700">{sellN} SELL</span>
+                        </>
+                      ) : (
+                        <span className="text-slate-500">
+                          {loading ? "Loading…" : "No data — run Full weekly analysis"}
+                        </span>
+                      )}
+                    </p>
+                  </div>
+                  {cards.length > 0 && (
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
+                      {cards.map((c) => {
+                        const lean = c.lean;
+                        const leanPct =
+                          lean === "buy-lean" ? c.upSharePct : Math.max(0, 100 - c.upSharePct);
+                        return (
+                          <div
+                            key={`${d}-${c.label}`}
+                            className={`rounded-lg border-2 px-2 py-2 ${leanStyle(lean)}`}
+                          >
+                            <p className="text-[11px] font-extrabold">{c.label.slice(0, 3)}</p>
+                            <p className="text-[10px] font-black uppercase">{leanLabel(lean)}</p>
+                            <p className="mt-0.5 text-sm font-black tabular-nums">
+                              {leanPct.toFixed(0)}%
+                            </p>
+                            <p className="text-[9px] opacity-80">
+                              {lean === "buy-lean" ? "up" : "not-up"} · n={c.samples}
+                            </p>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Book view — weekday cards (hidden when coin filtered) */}
+        {!coinFilterActive && dayFlow.length > 0 && (
           <>
             {/* Mobile carousel */}
             <div className="mt-4 sm:hidden">
@@ -489,7 +664,8 @@ export default function SwingTimingView() {
           </>
         )}
 
-        {/* Summary + Did you know for selected tab */}
+        {/* Summary + Did you know — book view only */}
+        {!coinFilterActive && (
         <div className="mt-4 grid gap-3 md:grid-cols-2">
           <div className="rounded-lg border border-slate-200 bg-slate-50/80 p-3">
             <h3 className="text-xs font-extrabold uppercase tracking-wide text-slate-600">
@@ -525,6 +701,7 @@ export default function SwingTimingView() {
             </ul>
           </div>
         </div>
+        )}
       </section>
 
       {/* ═══ Component 2 — Macro ═══ */}
