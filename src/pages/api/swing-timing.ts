@@ -124,9 +124,23 @@ type DayFlowSummary = {
   /** Hottest Manila slot for this weekday inside the selected 7/14/28 window */
   hottestSlot: { hour: number; label: string; avgAbsPct: number; sampleCount: number } | null;
   /** Coins that most often rise this weekday */
-  topBuyLeanCoins: { symbol: string; name: string; upSharePct: number; samples: number }[];
+  topBuyLeanCoins: {
+    symbol: string;
+    name: string;
+    upSharePct: number;
+    samples: number;
+    /** Avg signed 3h move that weekday (%) — shown on the Top up list */
+    avgSignedPct: number;
+  }[];
   /** Coins that most often fall this weekday */
-  topSellLeanCoins: { symbol: string; name: string; upSharePct: number; samples: number }[];
+  topSellLeanCoins: {
+    symbol: string;
+    name: string;
+    upSharePct: number;
+    samples: number;
+    /** Avg signed 3h move that weekday (%) — shown on the Top down list */
+    avgSignedPct: number;
+  }[];
 };
 
 /** Biggest movers over the last ~48h only (independent of days window). */
@@ -626,21 +640,23 @@ export default async function handler(
       const topBuyLeanCoins = [...coinStats]
         .sort((a, b) => b.upSharePct - a.upSharePct || b.avgSignedPct - a.avgSignedPct)
         .slice(0, 5)
-        .map(({ symbol, name, upSharePct, samples }) => ({
+        .map(({ symbol, name, upSharePct, samples, avgSignedPct }) => ({
           symbol,
           name,
           upSharePct,
           samples,
+          avgSignedPct,
         }));
 
       const topSellLeanCoins = [...coinStats]
         .sort((a, b) => a.upSharePct - b.upSharePct || a.avgSignedPct - b.avgSignedPct)
         .slice(0, 5)
-        .map(({ symbol, name, upSharePct, samples }) => ({
+        .map(({ symbol, name, upSharePct, samples, avgSignedPct }) => ({
           symbol,
           name,
           upSharePct,
           samples,
+          avgSignedPct,
         }));
 
       const signed = signedByWeekday.get(d) || [];

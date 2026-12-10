@@ -10,8 +10,20 @@ type DayFlowSummary = {
   lean: "buy-lean" | "sell-lean" | "mixed";
   sampleCount: number;
   hottestSlot: { hour: number; label: string; avgAbsPct: number; sampleCount: number } | null;
-  topBuyLeanCoins: { symbol: string; name: string; upSharePct: number; samples: number }[];
-  topSellLeanCoins: { symbol: string; name: string; upSharePct: number; samples: number }[];
+  topBuyLeanCoins: {
+    symbol: string;
+    name: string;
+    upSharePct: number;
+    samples: number;
+    avgSignedPct?: number;
+  }[];
+  topSellLeanCoins: {
+    symbol: string;
+    name: string;
+    upSharePct: number;
+    samples: number;
+    avgSignedPct?: number;
+  }[];
 };
 
 type CoinWeekdayRow = {
@@ -81,7 +93,7 @@ type DaysOpt = (typeof DAYS_OPTIONS)[number];
 const MACRO_TABS = ["NFP", "CPI", "PCE", "FOMC"] as const;
 type MacroTab = (typeof MACRO_TABS)[number];
 
-const CACHE_PREFIX = "timing-v3";
+const CACHE_PREFIX = "timing-v4";
 
 /** Binary lean from % of 3h prints up: ≥50 buy, else sell. No mixed. */
 function binaryLean(upSharePct: number): "buy-lean" | "sell-lean" {
@@ -326,12 +338,38 @@ export default function SwingTimingView() {
   const prevMeeting = meetingsForTab[1] || null;
 
   const macroTips = useMemo(() => {
-    const by = macro?.tipsByType?.[macroTab] || macro?.tipsByType?.[macroTab.toLowerCase()];
-    if (by?.length) return by;
-    // Fallback: filter global tips mentioning the tab
-    const all = macro?.tips || [];
-    const hit = all.filter((t) => t.toUpperCase().includes(macroTab));
-    return hit.length ? hit : all.slice(0, 12);
+    // Strict: only this tab's family. Never show CPI tips under PCE (etc.).
+    const byKey = macro?.tipsByType?.[macroTab] || macro?.tipsByType?.[macroTab.toLowerCase()];
+    if (byKey?.length) {
+      return byKey.filter((t) => {
+        const u = t.toUpperCase();
+        // Drop tips that primarily name a different family
+        return !MACRO_TABS.some(
+          (o) => o !== macroTab && (u.includes(`LAST TWO ${o}`) || u.startsWith(`${o} `) || u.includes(`${o} (`))
+        );
+      });
+    }
+    // Build from meetings for this tab only when tipsByType missing (old cache)
+    const rows = (macro?.meetings || [])
+      .filter((m) => (m.type || "").toUpperCase() === macroTab)
+      .sort((a, b) => b.date.localeCompare(a.date))
+      .slice(0, 2);
+    if (!rows.length) return [];
+    const out: string[] = [];
+    if (rows.length >= 2) {
+      const avgDown = (rows[0].downShare24h + rows[1].downShare24h) / 2;
+      const avgMove = (rows[0].avgSigned24h + rows[1].avgSigned24h) / 2;
+      out.push(
+        `Last two ${macroTab} (${rows[1].date} & ${rows[0].date}): ~${avgDown.toFixed(0)}% of alts down 24h after (avg ${avgMove.toFixed(2)}%). Alts only — not a trade rule.`
+      );
+    }
+    for (const r of rows) {
+      out.push(
+        `After ${macroTab} ${r.date}: ${r.regime24h} · 24h ↓${r.downShare24h}% (avg ${r.avgSigned24h}%).`
+      );
+    }
+    out.push(`${macroTab}: alt-book path only — not official print numbers. Confirm on Spot.`);
+    return out;
   }, [macro, macroTab]);
 
   const macroPatternSummary = useMemo(() => {
@@ -478,8 +516,8 @@ export default function SwingTimingView() {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            {/* <label className="flex flex-col gap-0.5 text-[10px] font-bold uppercase text-slate-500">
-              Coin */}
+            <label className="flex flex-col gap-0.5 text-[10px] font-bold uppercase text-slate-500">
+              Coin
               <select
                 value={coinFilter}
                 onChange={(e) => setCoinFilter(e.target.value)}
@@ -492,7 +530,7 @@ export default function SwingTimingView() {
                   </option>
                 ))}
               </select>
-            {/* </label> */}
+            </label>
             {coinFilterActive && (
               <button
                 type="button"
@@ -555,51 +593,36 @@ export default function SwingTimingView() {
                 </span>
               </p>
               <p className="text-[11px] text-indigo-900/80">
-                BUY if ≥50% of that weekday’s 3h prints were up; else SELL. Awareness only — confirm
-                on Spot. Summary & Did-you-know hidden while filtered.
+                Green / red = lean from print direction. Big number = avg signed 3h move that weekday
+                (e.g. +5.5% / −2.8%). Awareness only — confirm on Spot.
               </p>
             </div>
             {DAYS_OPTIONS.map((d) => {
               const cards = coinDayCardsByWindow?.[d] || [];
-              const buyN = cards.filter((c) => c.lean === "buy-lean").length;
-              const sellN = cards.filter((c) => c.lean === "sell-lean").length;
               return (
                 <div key={d} className="rounded-xl border border-slate-200 bg-slate-50/50 p-3">
                   <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                     <h3 className="text-sm font-extrabold text-slate-900">{d}-day window</h3>
-                    <p className="text-[11px] font-semibold text-slate-600">
-                      {cards.length ? (
-                        <>
-                          <span className="text-emerald-700">{buyN} BUY</span>
-                          {" · "}
-                          <span className="text-rose-700">{sellN} SELL</span>
-                        </>
-                      ) : (
-                        <span className="text-slate-500">
-                          {loading ? "Loading…" : "No data — run Full weekly analysis"}
-                        </span>
-                      )}
-                    </p>
+                    {!cards.length && (
+                      <p className="text-[11px] font-semibold text-slate-500">
+                        {loading ? "Loading…" : "No data — run Full weekly analysis"}
+                      </p>
+                    )}
                   </div>
                   {cards.length > 0 && (
                     <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
                       {cards.map((c) => {
                         const lean = c.lean;
-                        const leanPct =
-                          lean === "buy-lean" ? c.upSharePct : Math.max(0, 100 - c.upSharePct);
                         return (
                           <div
                             key={`${d}-${c.label}`}
                             className={`rounded-lg border-2 px-2 py-2 ${leanStyle(lean)}`}
                           >
                             <p className="text-[11px] font-extrabold">{c.label.slice(0, 3)}</p>
-                            <p className="text-[10px] font-black uppercase">{leanLabel(lean)}</p>
                             <p className="mt-0.5 text-sm font-black tabular-nums">
-                              {leanPct.toFixed(0)}%
+                              {fmtPct(c.avgSignedPct, 1)}
                             </p>
-                            <p className="text-[9px] opacity-80">
-                              {lean === "buy-lean" ? "up" : "not-up"} · n={c.samples}
-                            </p>
+                            <p className="text-[9px] opacity-80">avg · n={c.samples}</p>
                           </div>
                         );
                       })}
@@ -744,46 +767,16 @@ export default function SwingTimingView() {
         )}
 
         {latestMeeting ? (
-          <div className="mt-4 space-y-3">
-            <div className="rounded-lg border border-slate-200 bg-white p-3">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="rounded bg-slate-900 px-2 py-0.5 text-[10px] font-bold text-white">
-                  {latestMeeting.type}
-                </span>
-                <span className="text-sm font-bold text-slate-900">{latestMeeting.date}</span>
-                <span className="text-xs text-slate-600">{latestMeeting.title}</span>
-                <span
-                  className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                    latestMeeting.regime24h === "risk-off"
-                      ? "bg-rose-100 text-rose-800"
-                      : latestMeeting.regime24h === "risk-on"
-                        ? "bg-emerald-100 text-emerald-800"
-                        : "bg-slate-100 text-slate-700"
-                  }`}
-                >
-                  {latestMeeting.regime24h}
-                </span>
-              </div>
-              <p className="mt-2 text-xs text-slate-700">{latestMeeting.summary}</p>
-              <p className="mt-1 text-[10px] text-slate-500">
-                24h ↓ {latestMeeting.downShare24h}% · avg {fmtPct(latestMeeting.avgSigned24h)} · 72h ↓{" "}
-                {latestMeeting.downShare72h}% · avg {fmtPct(latestMeeting.avgSigned72h)} · n=
-                {latestMeeting.sampleCoins}
+          <div className="mt-4 space-y-5">
+            <MeetingResult meeting={latestMeeting} which="last" />
+            {prevMeeting ? (
+              <MeetingResult meeting={prevMeeting} which="previous" />
+            ) : (
+              <p className="text-[11px] text-slate-500">
+                Only one past {macroTab} in the impact store — the previous event will appear once a
+                second date has enough alt poll history.
               </p>
-            </div>
-
-            <div className="grid gap-3 sm:grid-cols-2">
-              <MoveList
-                title="Top 8 up · 24h after last event"
-                rows={(latestMeeting.topUp24h || []).slice(0, 8)}
-                positive
-              />
-              <MoveList
-                title="Top 8 down · 24h after last event"
-                rows={(latestMeeting.topDown24h || []).slice(0, 8)}
-                positive={false}
-              />
-            </div>
+            )}
           </div>
         ) : (
           <div className="mt-4 space-y-1 text-sm text-slate-600">
@@ -836,14 +829,22 @@ export default function SwingTimingView() {
   );
 }
 
+/** Avg signed move for a coin; old caches had no avgSignedPct, so fall back to % of prints up. */
+function coinMoveLabel(c: { avgSignedPct?: number; upSharePct: number }) {
+  return c.avgSignedPct != null ? fmtPct(c.avgSignedPct, 1) : `${c.upSharePct.toFixed(0)}% up`;
+}
+
+function coinMoveTitle(c: { name: string; upSharePct: number; samples: number }) {
+  return `${c.name} · ${c.upSharePct.toFixed(0)}% of prints up · n=${c.samples}`;
+}
+
 function WeekdayCard({ day }: { day: DayFlowSummary }) {
   const lean = binaryLean(day.upSharePct);
-  const up = (day.topBuyLeanCoins || []).slice(0, 5);
-  const down = (day.topSellLeanCoins || []).slice(0, 5);
-  const downShare = Math.max(0, 100 - day.upSharePct);
-  /** Show the % that matches the lean (buy → % up, sell → % not-up). */
-  const leanPct = lean === "buy-lean" ? day.upSharePct : downShare;
-  const leanPctCaption = lean === "buy-lean" ? "prints up → BUY" : "prints not-up → SELL";
+  // Rank by avg signed move; if an old cache has none, rank by % of prints up
+  const rankKey = (c: { avgSignedPct?: number; upSharePct: number }) =>
+    c.avgSignedPct ?? c.upSharePct - 50;
+  const up = [...(day.topBuyLeanCoins || [])].sort((a, b) => rankKey(b) - rankKey(a)).slice(0, 5);
+  const down = [...(day.topSellLeanCoins || [])].sort((a, b) => rankKey(a) - rankKey(b)).slice(0, 5);
 
   return (
     <article className={`rounded-xl border-2 p-3 ${leanStyle(lean)}`}>
@@ -853,8 +854,8 @@ function WeekdayCard({ day }: { day: DayFlowSummary }) {
           <p className="text-[11px] font-black uppercase tracking-wide">{leanLabel(lean)}</p>
         </div>
         <div className="text-right">
-          <p className="text-lg font-black tabular-nums">{leanPct.toFixed(0)}%</p>
-          <p className="text-[10px] font-semibold opacity-90">{leanPctCaption}</p>
+          <p className="text-lg font-black tabular-nums">{fmtPct(day.avgSignedPct, 1)}</p>
+          <p className="text-[10px] font-semibold opacity-90">avg 3h move</p>
         </div>
       </div>
       <p className="mt-1 text-[10px] leading-snug opacity-90">
@@ -862,9 +863,7 @@ function WeekdayCard({ day }: { day: DayFlowSummary }) {
           ? "Book more often rose this weekday — check Spot for possible adds"
           : "Book more often fell / flat this weekday — avoid chasing without Spot bias"}
       </p>
-      <p className="mt-1 text-[10px] opacity-80">
-        n={day.sampleCount} · signed avg {fmtPct(day.avgSignedPct, 2)}
-      </p>
+      <p className="mt-1 text-[10px] opacity-80">n={day.sampleCount}</p>
       {day.hottestSlot ? (
         <p className="mt-2 rounded-md bg-white/80 px-2 py-1 text-[11px] font-semibold text-slate-800">
           Hottest: {day.hottestSlot.label.replace(" Manila", "")} ·{" "}
@@ -875,13 +874,13 @@ function WeekdayCard({ day }: { day: DayFlowSummary }) {
       )}
       <div className="mt-2 grid grid-cols-2 gap-2 text-[10px]">
         <div>
-          <p className="font-bold text-emerald-900">Top BUY coins</p>
+          <p className="font-bold text-emerald-900">Top up</p>
           <ul className="mt-0.5 space-y-0.5">
             {up.map((c) => (
-              <li key={c.symbol} className="truncate">
+              <li key={c.symbol} className="truncate" title={coinMoveTitle(c)}>
                 {baseSym(c.symbol)}{" "}
                 <span className="tabular-nums font-semibold text-emerald-800">
-                  {c.upSharePct.toFixed(0)}% up
+                  {coinMoveLabel(c)}
                 </span>
               </li>
             ))}
@@ -889,13 +888,13 @@ function WeekdayCard({ day }: { day: DayFlowSummary }) {
           </ul>
         </div>
         <div>
-          <p className="font-bold text-rose-900">Top SELL coins</p>
+          <p className="font-bold text-rose-900">Top down</p>
           <ul className="mt-0.5 space-y-0.5">
             {down.map((c) => (
-              <li key={c.symbol} className="truncate">
+              <li key={c.symbol} className="truncate" title={coinMoveTitle(c)}>
                 {baseSym(c.symbol)}{" "}
                 <span className="tabular-nums font-semibold text-rose-800">
-                  {(100 - c.upSharePct).toFixed(0)}% not-up
+                  {coinMoveLabel(c)}
                 </span>
               </li>
             ))}
@@ -904,6 +903,61 @@ function WeekdayCard({ day }: { day: DayFlowSummary }) {
         </div>
       </div>
     </article>
+  );
+}
+
+function MeetingResult({
+  meeting,
+  which,
+}: {
+  meeting: MeetingImpact;
+  which: "last" | "previous";
+}) {
+  return (
+    <div className="space-y-3">
+      <div className="rounded-lg border border-slate-200 bg-white p-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <span
+            className={`rounded px-2 py-0.5 text-[10px] font-bold text-white ${
+              which === "last" ? "bg-slate-900" : "bg-slate-500"
+            }`}
+          >
+            {which === "last" ? "LAST" : "PREVIOUS"} · {meeting.type}
+          </span>
+          <span className="text-sm font-bold text-slate-900">{meeting.date}</span>
+          <span className="text-xs text-slate-600">{meeting.title}</span>
+          <span
+            className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+              meeting.regime24h === "risk-off"
+                ? "bg-rose-100 text-rose-800"
+                : meeting.regime24h === "risk-on"
+                  ? "bg-emerald-100 text-emerald-800"
+                  : "bg-slate-100 text-slate-700"
+            }`}
+          >
+            {meeting.regime24h}
+          </span>
+        </div>
+        <p className="mt-2 text-xs text-slate-700">{meeting.summary}</p>
+        <p className="mt-1 text-[10px] text-slate-500">
+          24h ↓ {meeting.downShare24h}% · avg {fmtPct(meeting.avgSigned24h)} · 72h ↓{" "}
+          {meeting.downShare72h}% · avg {fmtPct(meeting.avgSigned72h)} · n={meeting.sampleCoins}
+        </p>
+      </div>
+
+      <div className="grid gap-3 sm:grid-cols-2">
+        <MoveList
+          title={`Top 8 up · 24h after ${which} event · ${meeting.date}`}
+          rows={(meeting.topUp24h || []).slice(0, 8)}
+          positive
+        />
+        <MoveList
+          title={`Top 8 down · 24h after ${which} event · ${meeting.date}`}
+          rows={(meeting.topDown24h || []).slice(0, 8)}
+          positive={false}
+        />
+      </div>
+    </div>
   );
 }
 
