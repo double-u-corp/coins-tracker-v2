@@ -50,6 +50,36 @@ type SlotMoversResponse = {
   days: SlotDayMovers[];
 };
 
+
+type DayMover = { symbol: string; name: string; pct: number; open: number; close: number };
+type DayBiasRow = {
+  date: string;
+  sampleCount: number;
+  upSharePct: number;
+  avgSignedPct: number;
+  bias: "bullish" | "bearish";
+  topBullish: DayMover[];
+  topBearish: DayMover[];
+};
+type CoinDaySummary = {
+  symbol: string;
+  name: string;
+  samples: number;
+  upSharePct: number;
+  avgSignedPct: number;
+  avgAbsPct: number;
+};
+type DayMoversResponse = {
+  from: string;
+  to: string;
+  bookAvgAbsPct?: number;
+  bookUpSharePct?: number;
+  leanBullish?: CoinDaySummary[];
+  leanBearish?: CoinDaySummary[];
+  highestSwing?: CoinDaySummary[];
+  days: DayBiasRow[];
+};
+
 const SLOT_PILL_LABELS: Record<number, string> = {
   2: "2:05",
   5: "5:05",
@@ -125,6 +155,10 @@ export default function CalendarView() {
   const [slotLoading, setSlotLoading] = useState(false);
   const [slotError, setSlotError] = useState<string | null>(null);
 
+  const [dayMovers, setDayMovers] = useState<DayMoversResponse | null>(null);
+  const [dayLoading, setDayLoading] = useState(false);
+  const [dayError, setDayError] = useState<string | null>(null);
+
   useEffect(() => {
     if (!slotHour) {
       setSlotMovers(null);
@@ -156,6 +190,33 @@ export default function CalendarView() {
       cancelled = true;
     };
   }, [slotHour]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setDayLoading(true);
+    setDayError(null);
+    fetch("/api/calendar-day-movers")
+      .then(async (res) => {
+        const data = await res.json();
+        if (!res.ok) throw new Error(data?.error || "Failed to load day movers");
+        return data as DayMoversResponse;
+      })
+      .then((data) => {
+        if (!cancelled) setDayMovers(data);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setDayMovers(null);
+          setDayError((err as Error).message || "Failed to load");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setDayLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const monthLabel = monthCursor.toLocaleDateString(undefined, {
     month: "long",
@@ -377,6 +438,219 @@ export default function CalendarView() {
           </>
         )}
       </div>
+
+      {/* Daily bias · open→close per Manila day (~2 months) */}
+      <section className="rounded-2xl border border-teal-200 bg-gradient-to-br from-teal-50/90 via-white to-cyan-50/40 p-4 shadow-sm space-y-4">
+        <div>
+          <h2 className="text-base font-extrabold text-slate-900">Daily bias · bullish / bearish</h2>
+          <p className="mt-1 text-[11px] leading-relaxed text-slate-600">
+            Each Manila day: first poll → last poll per coin. Day is{" "}
+            <span className="font-semibold text-emerald-700">bullish</span> if ≥50% of coins finished
+            up, else <span className="font-semibold text-rose-700">bearish</span>. Top 8 each way.
+            Window ≈ last 2 months
+            {dayMovers ? ` (${dayMovers.from} → ${dayMovers.to})` : ""}. BTC/ETH/XAUT excluded. Not a
+            buy signal.
+          </p>
+        </div>
+
+        {dayLoading && (
+          <p className="text-xs font-medium text-teal-700">Loading daily paths…</p>
+        )}
+        {dayError && <AlertBanner variant="error" message={dayError} />}
+
+        {dayMovers && !dayLoading && (
+          <>
+            <div className="rounded-xl border border-teal-100 bg-white/90 p-3 shadow-sm space-y-3">
+              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                <span className="text-sm font-extrabold text-slate-900">Window summary</span>
+                <span className="text-[11px] font-semibold text-slate-500">
+                  Book avg |day move| {(dayMovers.bookAvgAbsPct ?? 0).toFixed(2)}% · coin-days up{" "}
+                  {(dayMovers.bookUpSharePct ?? 0).toFixed(0)}%
+                </span>
+              </div>
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                <div className="rounded-lg border border-emerald-100 bg-emerald-50/60 p-2.5">
+                  <div className="text-[10px] font-bold uppercase tracking-wide text-emerald-800">
+                    Lean bullish (more green days)
+                  </div>
+                  <ul className="mt-2 space-y-1">
+                    {(dayMovers.leanBullish || []).length === 0 ? (
+                      <li className="text-[11px] text-slate-500">No clear lean</li>
+                    ) : (
+                      (dayMovers.leanBullish || []).map((c) => (
+                        <li key={`db-${c.symbol}`} className="flex justify-between gap-2 text-[11px]">
+                          <Link
+                            href={`/chart?symbol=${encodeURIComponent(c.symbol)}`}
+                            className="truncate font-semibold text-slate-800 hover:text-indigo-600"
+                          >
+                            {c.name}
+                          </Link>
+                          <span className="shrink-0 tabular-nums font-bold text-emerald-700">
+                            {(c.upSharePct ?? 0).toFixed(0)}% up · avg{" "}
+                            {(c.avgSignedPct ?? 0) >= 0 ? "+" : ""}
+                            {(c.avgSignedPct ?? 0).toFixed(2)}%
+                          </span>
+                        </li>
+                      ))
+                    )}
+                  </ul>
+                </div>
+                <div className="rounded-lg border border-rose-100 bg-rose-50/60 p-2.5">
+                  <div className="text-[10px] font-bold uppercase tracking-wide text-rose-800">
+                    Lean bearish (more red days)
+                  </div>
+                  <ul className="mt-2 space-y-1">
+                    {(dayMovers.leanBearish || []).length === 0 ? (
+                      <li className="text-[11px] text-slate-500">No clear lean</li>
+                    ) : (
+                      (dayMovers.leanBearish || []).map((c) => (
+                        <li key={`dr-${c.symbol}`} className="flex justify-between gap-2 text-[11px]">
+                          <Link
+                            href={`/chart?symbol=${encodeURIComponent(c.symbol)}`}
+                            className="truncate font-semibold text-slate-800 hover:text-indigo-600"
+                          >
+                            {c.name}
+                          </Link>
+                          <span className="shrink-0 tabular-nums font-bold text-rose-700">
+                            {(c.upSharePct ?? 0).toFixed(0)}% up · avg {(c.avgSignedPct ?? 0).toFixed(2)}%
+                          </span>
+                        </li>
+                      ))
+                    )}
+                  </ul>
+                </div>
+                <div className="rounded-lg border border-amber-100 bg-amber-50/60 p-2.5">
+                  <div className="text-[10px] font-bold uppercase tracking-wide text-amber-900">
+                    Highest daily swing
+                  </div>
+                  <p className="mt-0.5 text-[10px] text-amber-900/70">Largest avg |open→close| %</p>
+                  <ul className="mt-2 space-y-1">
+                    {(dayMovers.highestSwing || []).length === 0 ? (
+                      <li className="text-[11px] text-slate-500">No data</li>
+                    ) : (
+                      (dayMovers.highestSwing || []).map((c) => (
+                        <li key={`ds-${c.symbol}`} className="flex justify-between gap-2 text-[11px]">
+                          <Link
+                            href={`/chart?symbol=${encodeURIComponent(c.symbol)}`}
+                            className="truncate font-semibold text-slate-800 hover:text-indigo-600"
+                          >
+                            {c.name}
+                          </Link>
+                          <span className="shrink-0 tabular-nums font-bold text-amber-800">
+                            |{(c.avgAbsPct ?? 0).toFixed(2)}|% · n={c.samples ?? 0}
+                          </span>
+                        </li>
+                      ))
+                    )}
+                  </ul>
+                </div>
+              </div>
+            </div>
+
+            <div className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+              By date · bias + top 8
+            </div>
+            <div className="space-y-3 max-h-[28rem] overflow-y-auto pr-1">
+              {(dayMovers.days || []).length === 0 ? (
+                <p className="text-xs text-slate-500">No daily paths in this window yet.</p>
+              ) : (
+                dayMovers.days.map((day) => {
+                  const bull = day.bias === "bullish";
+                  return (
+                    <div
+                      key={day.date}
+                      className={`rounded-xl border-2 p-3 shadow-sm ${
+                        bull
+                          ? "border-emerald-300 bg-emerald-50/40"
+                          : "border-rose-300 bg-rose-50/40"
+                      }`}
+                    >
+                      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="text-sm font-bold text-slate-900">
+                            {new Date(day.date + "T12:00:00").toLocaleDateString(undefined, {
+                              weekday: "short",
+                              month: "short",
+                              day: "numeric",
+                              year: "numeric",
+                            })}
+                          </div>
+                          <div
+                            className={`text-[11px] font-black uppercase tracking-wide ${
+                              bull ? "text-emerald-800" : "text-rose-800"
+                            }`}
+                          >
+                            {bull ? "Bullish day" : "Bearish day"} · {day.upSharePct.toFixed(0)}% of
+                            coins up · avg {(day.avgSignedPct ?? 0) >= 0 ? "+" : ""}
+                            {(day.avgSignedPct ?? 0).toFixed(2)}%
+                          </div>
+                        </div>
+                        <div className="text-[10px] font-semibold text-slate-500">
+                          n={day.sampleCount} coins
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <div>
+                          <div className="mb-1 text-[10px] font-bold uppercase tracking-wide text-emerald-700">
+                            Top 8 bullish
+                          </div>
+                          <ul className="space-y-0.5">
+                            {day.topBullish.map((m) => (
+                              <li
+                                key={`b-${day.date}-${m.symbol}`}
+                                className="flex items-center justify-between gap-2 text-[11px]"
+                              >
+                                <Link
+                                  href={`/chart?symbol=${encodeURIComponent(m.symbol)}`}
+                                  className="truncate font-semibold text-slate-800 hover:text-indigo-600"
+                                >
+                                  {m.name}{" "}
+                                  <span className="font-mono text-[10px] text-slate-500">
+                                    {m.symbol}
+                                  </span>
+                                </Link>
+                                <span className="shrink-0 tabular-nums font-bold text-emerald-700">
+                                  +{m.pct.toFixed(2)}%
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                        <div>
+                          <div className="mb-1 text-[10px] font-bold uppercase tracking-wide text-rose-700">
+                            Top 8 bearish
+                          </div>
+                          <ul className="space-y-0.5">
+                            {day.topBearish.map((m) => (
+                              <li
+                                key={`e-${day.date}-${m.symbol}`}
+                                className="flex items-center justify-between gap-2 text-[11px]"
+                              >
+                                <Link
+                                  href={`/chart?symbol=${encodeURIComponent(m.symbol)}`}
+                                  className="truncate font-semibold text-slate-800 hover:text-indigo-600"
+                                >
+                                  {m.name}{" "}
+                                  <span className="font-mono text-[10px] text-slate-500">
+                                    {m.symbol}
+                                  </span>
+                                </Link>
+                                <span className="shrink-0 tabular-nums font-bold text-rose-700">
+                                  {m.pct.toFixed(2)}%
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </>
+        )}
+      </section>
 
       {/* 3h poll slot → summary + top 10 up / down per day (~2 months) */}
       <section className="rounded-2xl border border-indigo-200 bg-gradient-to-br from-indigo-50/90 via-white to-violet-50/40 p-4 shadow-sm space-y-4">
