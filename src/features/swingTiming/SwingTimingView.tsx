@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import { readPollCache, writePollCache } from "@/lib/pollWindowCache";
 import AlertBanner from "@/components/AlertBanner";
 
@@ -120,6 +121,38 @@ function fmtPct(n: number | null | undefined, digits = 1) {
 function baseSym(symbol: string) {
   const s = symbol.toUpperCase();
   return s.endsWith("PHP") ? s.slice(0, -3) : s;
+}
+
+function spotHref(symbol: string) {
+  return `/chart?symbol=${encodeURIComponent(symbol)}`;
+}
+
+function CoinSpotLink({
+  symbol,
+  name,
+  className = "",
+}: {
+  symbol: string;
+  name?: string;
+  className?: string;
+}) {
+  const label = name ? (
+    <>
+      {name}{" "}
+      <span className="font-mono text-[10px] font-semibold text-slate-500">{baseSym(symbol)}</span>
+    </>
+  ) : (
+    <>{baseSym(symbol)}</>
+  );
+  return (
+    <Link
+      href={spotHref(symbol)}
+      className={`hover:text-indigo-600 hover:underline underline-offset-2 ${className}`}
+      title={`Open Spot · ${symbol}`}
+    >
+      {label}
+    </Link>
+  );
 }
 
 export default function SwingTimingView() {
@@ -587,10 +620,22 @@ export default function SwingTimingView() {
           <div className="mt-4 space-y-4">
             <div className="rounded-lg border border-indigo-200 bg-indigo-50/70 px-3 py-2">
               <p className="text-sm font-extrabold text-indigo-950">
-                {selectedCoinMeta?.name || baseSym(coinFilter)}{" "}
-                <span className="font-mono text-xs font-semibold text-indigo-700">
-                  {coinFilter}
-                </span>
+                <Link
+                  href={spotHref(coinFilter)}
+                  className="hover:text-indigo-700 hover:underline underline-offset-2"
+                  title={`Open Spot · ${coinFilter}`}
+                >
+                  {selectedCoinMeta?.name || baseSym(coinFilter)}{" "}
+                  <span className="font-mono text-xs font-semibold text-indigo-700">
+                    {coinFilter}
+                  </span>
+                </Link>
+                <Link
+                  href={spotHref(coinFilter)}
+                  className="ml-2 inline-flex rounded-md bg-indigo-600 px-2 py-0.5 text-[10px] font-bold text-white hover:bg-indigo-700"
+                >
+                  Spot →
+                </Link>
               </p>
               <p className="text-[11px] text-indigo-900/80">
                 Green / red = lean from print direction. Big number = avg signed 3h move that weekday
@@ -877,9 +922,9 @@ function WeekdayCard({ day }: { day: DayFlowSummary }) {
           <p className="font-bold text-emerald-900">Top up</p>
           <ul className="mt-0.5 space-y-0.5">
             {up.map((c) => (
-              <li key={c.symbol} className="truncate" title={coinMoveTitle(c)}>
-                {baseSym(c.symbol)}{" "}
-                <span className="tabular-nums font-semibold text-emerald-800">
+              <li key={c.symbol} className="flex justify-between gap-1 truncate" title={coinMoveTitle(c)}>
+                <CoinSpotLink symbol={c.symbol} name={c.name} className="min-w-0 truncate font-semibold text-slate-800" />
+                <span className="shrink-0 tabular-nums font-semibold text-emerald-800">
                   {coinMoveLabel(c)}
                 </span>
               </li>
@@ -891,9 +936,9 @@ function WeekdayCard({ day }: { day: DayFlowSummary }) {
           <p className="font-bold text-rose-900">Top down</p>
           <ul className="mt-0.5 space-y-0.5">
             {down.map((c) => (
-              <li key={c.symbol} className="truncate" title={coinMoveTitle(c)}>
-                {baseSym(c.symbol)}{" "}
-                <span className="tabular-nums font-semibold text-rose-800">
+              <li key={c.symbol} className="flex justify-between gap-1 truncate" title={coinMoveTitle(c)}>
+                <CoinSpotLink symbol={c.symbol} name={c.name} className="min-w-0 truncate font-semibold text-slate-800" />
+                <span className="shrink-0 tabular-nums font-semibold text-rose-800">
                   {coinMoveLabel(c)}
                 </span>
               </li>
@@ -980,9 +1025,11 @@ function MoveList({
       <ul className="mt-2 space-y-1 text-xs">
         {rows.map((r) => (
           <li key={r.symbol} className="flex justify-between gap-2 tabular-nums">
-            <span className="font-semibold text-slate-800">
-              {r.name} <span className="font-mono text-[10px] text-slate-500">{baseSym(r.symbol)}</span>
-            </span>
+            <CoinSpotLink
+              symbol={r.symbol}
+              name={r.name}
+              className="min-w-0 truncate font-semibold text-slate-800"
+            />
             <span className={positive ? "font-bold text-emerald-700" : "font-bold text-rose-700"}>
               {fmtPct(r.pct24h)}
             </span>
