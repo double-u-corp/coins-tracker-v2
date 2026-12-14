@@ -50,7 +50,8 @@ type CoinSlotSummary = {
 };
 
 type OkResponse = {
-  hour: number;
+  /** null = all 3h slots aggregated (window overview, no per-day lists) */
+  hour: number | null;
   label: string;
   from: string;
   to: string;
@@ -107,13 +108,19 @@ export default async function handler(
     return res.status(405).json({ error: "Method not allowed" });
   }
 
-  const hourRaw = Number(req.query.hour);
-  if (!SLOT_HOURS.includes(hourRaw as (typeof SLOT_HOURS)[number])) {
-    return res.status(400).json({
-      error: `hour must be one of ${SLOT_HOURS.join(", ")}`,
-    });
+  const hourQ = req.query.hour;
+  const hourProvided =
+    hourQ !== undefined && hourQ !== null && String(hourQ).trim() !== "";
+  let targetHour: (typeof SLOT_HOURS)[number] | null = null;
+  if (hourProvided) {
+    const hourRaw = Number(hourQ);
+    if (!SLOT_HOURS.includes(hourRaw as (typeof SLOT_HOURS)[number])) {
+      return res.status(400).json({
+        error: `hour must be one of ${SLOT_HOURS.join(", ")} (or omit for all slots)`,
+      });
+    }
+    targetHour = hourRaw as (typeof SLOT_HOURS)[number];
   }
-  const targetHour = hourRaw as (typeof SLOT_HOURS)[number];
 
   const LOOKBACK_DAYS = 62;
   const cutoff = new Date(Date.now() - LOOKBACK_DAYS * 24 * 60 * 60 * 1000);
@@ -132,7 +139,7 @@ export default async function handler(
 
   const empty = (from: string, to: string): OkResponse => ({
     hour: targetHour,
-    label: SLOT_LABELS[targetHour],
+    label: targetHour != null ? SLOT_LABELS[targetHour] : "All 3h poll slots",
     from,
     to,
     bookAvgAbsPct: 0,
@@ -205,17 +212,21 @@ export default async function handler(
     if (!meta) continue;
     let prevPrice: number | null = null;
     for (const p of prints) {
-      if (p.slot === targetHour && prevPrice != null && prevPrice > 0) {
+      const slotMatch = targetHour == null || p.slot === targetHour;
+      if (slotMatch && prevPrice != null && prevPrice > 0) {
         const pct = ((p.price - prevPrice) / prevPrice) * 100;
         if (Number.isFinite(pct)) {
-          const arr = dayMap.get(p.dayKey) ?? [];
-          arr.push({
-            symbol: meta.symbol,
-            name: meta.name,
-            pct,
-            price: p.price,
-          });
-          dayMap.set(p.dayKey, arr);
+          // Per-day top lists only when a specific slot is selected
+          if (targetHour != null) {
+            const arr = dayMap.get(p.dayKey) ?? [];
+            arr.push({
+              symbol: meta.symbol,
+              name: meta.name,
+              pct,
+              price: p.price,
+            });
+            dayMap.set(p.dayKey, arr);
+          }
 
           let acc = coinAcc.get(meta.symbol);
           if (!acc) {
@@ -302,7 +313,7 @@ export default async function handler(
   res.setHeader("Cache-Control", "private, max-age=120");
   return res.status(200).json({
     hour: targetHour,
-    label: SLOT_LABELS[targetHour],
+    label: targetHour != null ? SLOT_LABELS[targetHour] : "All 3h poll slots",
     from: fromManila,
     to: todayManila,
     bookAvgAbsPct: bookN > 0 ? bookSumAbs / bookN : 0,

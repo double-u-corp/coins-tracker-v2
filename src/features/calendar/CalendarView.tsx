@@ -38,7 +38,7 @@ type CoinSlotSummary = {
   topDownHits: number;
 };
 type SlotMoversResponse = {
-  hour: number;
+  hour: number | null;
   label: string;
   from: string;
   to: string;
@@ -160,15 +160,11 @@ export default function CalendarView() {
   const [dayError, setDayError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!slotHour) {
-      setSlotMovers(null);
-      setSlotError(null);
-      return;
-    }
     let cancelled = false;
     setSlotLoading(true);
     setSlotError(null);
-    fetch(`/api/calendar-slot-movers?hour=${encodeURIComponent(slotHour)}`)
+    const qs = slotHour ? `?hour=${encodeURIComponent(slotHour)}` : "";
+    fetch(`/api/calendar-slot-movers${qs}`)
       .then(async (res) => {
         const data = await res.json();
         if (!res.ok) throw new Error(data?.error || "Failed to load slot movers");
@@ -554,7 +550,7 @@ export default function CalendarView() {
               {(dayMovers.days || []).length === 0 ? (
                 <p className="text-xs text-slate-500">No daily paths in this window yet.</p>
               ) : (
-                dayMovers.days.map((day) => {
+                (dayMovers.days || []).map((day) => {
                   const bull = day.bias === "bullish";
                   return (
                     <div
@@ -657,11 +653,13 @@ export default function CalendarView() {
         <div>
           <h2 className="text-base font-extrabold text-slate-900">3h poll · book movers</h2>
           <p className="mt-1 text-[11px] leading-relaxed text-slate-600">
-            Tap a Manila poll time. Window ≈ last 2 months
-            {slotMovers ? ` (${slotMovers.from} → ${slotMovers.to})` : ""}. Summary shows which names
-            lean <span className="font-semibold text-emerald-700">up</span>,{" "}
-            <span className="font-semibold text-rose-700">down</span>, or swing hardest into that
-            slot. Day cards list top 10 each way. BTC/ETH/XAUT excluded. Not a buy signal.
+            Window ≈ last 2 months
+            {slotMovers ? ` (${slotMovers.from} → ${slotMovers.to})` : ""}. Summary loads
+            automatically across <span className="font-semibold">all 3h slots</span> (lean{" "}
+            <span className="font-semibold text-emerald-700">up</span> /{" "}
+            <span className="font-semibold text-rose-700">down</span> / highest swing). Optional:
+            tap a Manila time for per-day top 10 at that hour. BTC/ETH/XAUT excluded. Not a buy
+            signal.
           </p>
         </div>
 
@@ -690,7 +688,7 @@ export default function CalendarView() {
         )}
         {slotError && <AlertBanner variant="error" message={slotError} />}
 
-        {slotHour && slotMovers && !slotLoading && (
+        {slotMovers && !slotLoading && (
           <>
             {/* Window summary */}
             <div className="rounded-xl border border-indigo-100 bg-white/90 p-3 shadow-sm space-y-3">
@@ -711,7 +709,7 @@ export default function CalendarView() {
                     {(slotMovers.leanUp || []).length === 0 ? (
                       <li className="text-[11px] text-slate-500">No clear lean-up names</li>
                     ) : (
-                      slotMovers.leanUp.map((c) => (
+                      (slotMovers.leanUp || []).map((c) => (
                         <li key={`lu-${c.symbol}`} className="flex justify-between gap-2 text-[11px]">
                           <Link
                             href={`/chart?symbol=${encodeURIComponent(c.symbol)}`}
@@ -738,7 +736,7 @@ export default function CalendarView() {
                     {(slotMovers.leanDown || []).length === 0 ? (
                       <li className="text-[11px] text-slate-500">No clear lean-down names</li>
                     ) : (
-                      slotMovers.leanDown.map((c) => (
+                      (slotMovers.leanDown || []).map((c) => (
                         <li key={`ld-${c.symbol}`} className="flex justify-between gap-2 text-[11px]">
                           <Link
                             href={`/chart?symbol=${encodeURIComponent(c.symbol)}`}
@@ -763,7 +761,7 @@ export default function CalendarView() {
                     {(slotMovers.highestSwing || []).length === 0 ? (
                       <li className="text-[11px] text-slate-500">No swing data</li>
                     ) : (
-                      slotMovers.highestSwing.map((c) => (
+                      (slotMovers.highestSwing || []).map((c) => (
                         <li key={`hs-${c.symbol}`} className="flex justify-between gap-2 text-[11px]">
                           <Link
                             href={`/chart?symbol=${encodeURIComponent(c.symbol)}`}
@@ -782,16 +780,24 @@ export default function CalendarView() {
               </div>
             </div>
 
-            <div className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+                        {!slotHour && (
+              <p className="text-[11px] text-slate-600 rounded-lg border border-dashed border-indigo-200 bg-white/70 px-3 py-2">
+                Overview above is <span className="font-bold">all 3h slots</span> over ~2 months.
+                Tap a time pill for <span className="font-bold">per-day top 10</span> at that hour.
+              </p>
+            )}
+            {slotHour ? (
+              <>
+<div className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
               By day · top 10 up / down
             </div>
             <div className="space-y-3 max-h-[28rem] overflow-y-auto pr-1">
-              {slotMovers.days.length === 0 ? (
+              {(slotMovers.days || []).length === 0 ? (
                 <p className="text-xs text-slate-500">
                   No slot-to-slot moves for {slotMovers.label} in this window yet.
                 </p>
               ) : (
-                slotMovers.days.map((day) => (
+                (slotMovers.days || []).map((day) => (
                   <div
                     key={day.date}
                     className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm"
@@ -863,6 +869,8 @@ export default function CalendarView() {
                 ))
               )}
             </div>
+              </>
+            ) : null}
           </>
         )}
       </section>
