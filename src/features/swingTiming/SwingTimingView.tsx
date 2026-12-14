@@ -516,8 +516,8 @@ export default function SwingTimingView() {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <label className="flex flex-col gap-0.5 text-[10px] font-bold uppercase text-slate-500">
-              Coin
+            {/* <label className="flex flex-col gap-0.5 text-[10px] font-bold uppercase text-slate-500">
+              Coin */}
               <select
                 value={coinFilter}
                 onChange={(e) => setCoinFilter(e.target.value)}
@@ -530,7 +530,7 @@ export default function SwingTimingView() {
                   </option>
                 ))}
               </select>
-            </label>
+            {/* </label> */}
             {coinFilterActive && (
               <button
                 type="button"

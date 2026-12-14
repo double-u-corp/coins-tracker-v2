@@ -489,7 +489,8 @@ function MiniBarometer({
 export default function HomeTable() {
   const [bookLeanSnippet, setBookLeanSnippet] = useState<string | null>(null);
   const [macroTriviaSnippet, setMacroTriviaSnippet] = useState<string | null>(null);
-  const [didYouKnow, setDidYouKnow] = useState<string | null>(null);
+  const [macroAsOf, setMacroAsOf] = useState<string | null>(null);
+  const [didYouKnow, setDidYouKnow] = useState<{ text: string; source: string } | null>(null);
   const [nextCronLabel, setNextCronLabel] = useState("Calculating…");
 
   useEffect(() => {
@@ -533,10 +534,23 @@ export default function HomeTable() {
         slots?: { hour: number; label: string; avgAbsPct: number; intensity: string }[];
         dayFlow?: { label: string; upSharePct: number; avgSignedPct: number }[];
         guidance?: string[];
+        /** Pool saved by Full weekly analysis for exactly this purpose */
+        didYouKnow?: string[];
+        generatedAt?: string | null;
+        cacheUpdatedAt?: string | null;
         fromCache?: boolean;
       };
+      /** "Dec 8" in Manila time — shows how old a saved analysis is */
+      const asOf = (iso?: string | null) =>
+        iso && !Number.isNaN(new Date(iso).getTime())
+          ? new Date(iso).toLocaleDateString("en-US", {
+              timeZone: "Asia/Manila",
+              month: "short",
+              day: "numeric",
+            })
+          : null;
       const leanParts: string[] = [];
-      let tipsPool: string[] = [];
+      let tipsPool: { text: string; source: string }[] = [];
       let slotsForNext: TimingSnap["slots"] | undefined;
 
       for (const d of [7, 14, 28] as const) {
@@ -557,10 +571,17 @@ export default function HomeTable() {
             );
           }
           if (json.slots?.length && !slotsForNext) slotsForNext = json.slots;
-          const tips = (json.guidance || []).filter(
-            (g) => g && !String(g).startsWith("No cached analysis") && String(g).length > 20
-          );
-          if (tips.length) tipsPool = tipsPool.concat(tips);
+          const usable = (g: string) =>
+            Boolean(g) &&
+            !String(g).startsWith("No cached analysis") &&
+            !String(g).startsWith("No Did-you-know yet") &&
+            String(g).length > 20;
+          // Prefer the Did-you-know pool saved by Full weekly analysis; guidance is only a fallback
+          const pool = (json.didYouKnow || []).filter(usable);
+          const tips = pool.length ? pool : (json.guidance || []).filter(usable);
+          const when = asOf(json.generatedAt ?? json.cacheUpdatedAt);
+          const source = `${usedDays}d analysis${when ? ` · ${when}` : ""}`;
+          if (tips.length) tipsPool = tipsPool.concat(tips.map((text) => ({ text, source })));
         } catch {
           /* try next window */
         }
@@ -588,7 +609,7 @@ export default function HomeTable() {
           cache: "no-store",
         });
         if (mi.ok) {
-          const body = (await mi.json()) as { tips?: string[] };
+          const body = (await mi.json()) as { tips?: string[]; generatedAt?: string | null };
           const macroTips = (body.tips || []).filter(
             (tip) => tip && String(tip).length > 15
           );
@@ -596,6 +617,7 @@ export default function HomeTable() {
             setMacroTriviaSnippet(
               macroTips[Math.floor(Math.random() * macroTips.length)]
             );
+            setMacroAsOf(asOf(body.generatedAt));
           }
         }
       } catch {
@@ -608,12 +630,16 @@ export default function HomeTable() {
         if (wb.ok) {
           const body = (await wb.json()) as {
             brief?: { didYouKnow?: string[]; monitorRules?: string[] };
+            generatedAt?: string | null;
+            updatedAt?: string | null;
           };
           const extra = [
             ...(body.brief?.didYouKnow || []),
             ...(body.brief?.monitorRules || []),
           ].filter((x) => x && String(x).length > 20);
-          if (extra.length) tipsPool = tipsPool.concat(extra);
+          const when = asOf(body.generatedAt ?? body.updatedAt);
+          const source = `weekly brief${when ? ` · ${when}` : ""}`;
+          if (extra.length) tipsPool = tipsPool.concat(extra.map((text) => ({ text, source })));
         }
       } catch {
         /* optional weekly brief */
@@ -1134,7 +1160,8 @@ export default function HomeTable() {
                 {macroTriviaSnippet}
               </p>
               <p className="mt-1 text-[10px] text-amber-800/80">
-                From Timing · last CPI/NFP/FOMC impact · alts only ·{" "}
+                From Timing · last CPI/NFP/FOMC impact{macroAsOf ? ` (as of ${macroAsOf})` : ""} · alts
+                only ·{" "}
                 <a href="/timing" className="font-bold underline">
                   Timing →
                 </a>
@@ -1146,7 +1173,8 @@ export default function HomeTable() {
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div className="min-w-0 flex-1">
                   <span className="font-bold text-violet-800">Did you know · </span>
-                  <span className="text-violet-900/90">{didYouKnow}</span>
+                  <span className="text-violet-900/90">{didYouKnow.text}</span>
+                  <span className="ml-1.5 text-[10px] text-violet-700/80">({didYouKnow.source})</span>
                 </div>
                 <Link
                   href="/timing"

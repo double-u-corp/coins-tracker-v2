@@ -5,6 +5,8 @@ import { useAuth } from "@/features/auth/useAuth";
 
 const PUBLIC_NAV_LINKS = [
   { href: "/", label: "Home" },
+  { href: "/chart", label: "Spot" },
+  { href: "/calendar", label: "Calendar" },
   { href: "/timing", label: "Timing" },
 ];
 

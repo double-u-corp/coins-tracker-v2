@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import Dropdown from "@/components/Dropdown";
 import AlertBanner from "@/components/AlertBanner";
@@ -16,6 +16,49 @@ const POLL_SLOT_LABELS: Record<number, string> = {
   23: "23:05",
   2: "2:05",
   5: "5:05",
+};
+
+type SlotMover = { symbol: string; name: string; pct: number; price: number };
+type SlotDayMovers = {
+  date: string;
+  sampleCount: number;
+  topUp: SlotMover[];
+  topDown: SlotMover[];
+};
+type CoinSlotSummary = {
+  symbol: string;
+  name: string;
+  samples: number;
+  upCount: number;
+  downCount: number;
+  upSharePct: number;
+  avgSignedPct: number;
+  avgAbsPct: number;
+  topUpHits: number;
+  topDownHits: number;
+};
+type SlotMoversResponse = {
+  hour: number;
+  label: string;
+  from: string;
+  to: string;
+  bookAvgAbsPct?: number;
+  bookUpSharePct?: number;
+  leanUp?: CoinSlotSummary[];
+  leanDown?: CoinSlotSummary[];
+  highestSwing?: CoinSlotSummary[];
+  days: SlotDayMovers[];
+};
+
+const SLOT_PILL_LABELS: Record<number, string> = {
+  2: "2:05",
+  5: "5:05",
+  8: "8:05",
+  11: "11:05",
+  14: "14:05",
+  17: "17:05",
+  20: "20:05",
+  23: "23:05",
 };
 
 type PollHit = { price: number; dist: number; ts: number };
@@ -75,6 +118,44 @@ export default function CalendarView() {
 
   const [marketSortBy, setMarketSortBy] = useState<string>("volatility-desc");
   const [copied, setCopied] = useState(false);
+
+  /** 3h slot book movers — last ~2 months, top 10 up/down per day */
+  const [slotHour, setSlotHour] = useState<string>("");
+  const [slotMovers, setSlotMovers] = useState<SlotMoversResponse | null>(null);
+  const [slotLoading, setSlotLoading] = useState(false);
+  const [slotError, setSlotError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!slotHour) {
+      setSlotMovers(null);
+      setSlotError(null);
+      return;
+    }
+    let cancelled = false;
+    setSlotLoading(true);
+    setSlotError(null);
+    fetch(`/api/calendar-slot-movers?hour=${encodeURIComponent(slotHour)}`)
+      .then(async (res) => {
+        const data = await res.json();
+        if (!res.ok) throw new Error(data?.error || "Failed to load slot movers");
+        return data as SlotMoversResponse;
+      })
+      .then((data) => {
+        if (!cancelled) setSlotMovers(data);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setSlotMovers(null);
+          setSlotError((err as Error).message || "Failed to load");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setSlotLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [slotHour]);
 
   const monthLabel = monthCursor.toLocaleDateString(undefined, {
     month: "long",
@@ -297,6 +378,220 @@ export default function CalendarView() {
         )}
       </div>
 
+      {/* 3h poll slot → summary + top 10 up / down per day (~2 months) */}
+      <section className="rounded-2xl border border-indigo-200 bg-gradient-to-br from-indigo-50/90 via-white to-violet-50/40 p-4 shadow-sm space-y-4">
+        <div>
+          <h2 className="text-base font-extrabold text-slate-900">3h poll · book movers</h2>
+          <p className="mt-1 text-[11px] leading-relaxed text-slate-600">
+            Tap a Manila poll time. Window ≈ last 2 months
+            {slotMovers ? ` (${slotMovers.from} → ${slotMovers.to})` : ""}. Summary shows which names
+            lean <span className="font-semibold text-emerald-700">up</span>,{" "}
+            <span className="font-semibold text-rose-700">down</span>, or swing hardest into that
+            slot. Day cards list top 10 each way. BTC/ETH/XAUT excluded. Not a buy signal.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap gap-2" role="group" aria-label="Manila poll slot">
+          {POLL_SLOT_HOURS.map((h) => {
+            const active = slotHour === String(h);
+            return (
+              <button
+                key={h}
+                type="button"
+                onClick={() => setSlotHour(active ? "" : String(h))}
+                className={`rounded-full px-3 py-1.5 text-xs font-bold tabular-nums transition shadow-sm border ${
+                  active
+                    ? "border-indigo-600 bg-indigo-600 text-white ring-2 ring-indigo-300 ring-offset-1"
+                    : "border-slate-200 bg-white text-slate-700 hover:border-indigo-300 hover:bg-indigo-50"
+                }`}
+              >
+                {SLOT_PILL_LABELS[h]}
+              </button>
+            );
+          })}
+        </div>
+
+        {slotLoading && (
+          <p className="text-xs font-medium text-indigo-700">Loading ~2 months of polls…</p>
+        )}
+        {slotError && <AlertBanner variant="error" message={slotError} />}
+
+        {slotHour && slotMovers && !slotLoading && (
+          <>
+            {/* Window summary */}
+            <div className="rounded-xl border border-indigo-100 bg-white/90 p-3 shadow-sm space-y-3">
+              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                <span className="text-sm font-extrabold text-slate-900">{slotMovers.label}</span>
+                <span className="text-[11px] font-semibold text-slate-500">
+                  Book avg |move| {(slotMovers.bookAvgAbsPct ?? 0).toFixed(2)}% · prints up{" "}
+                  {(slotMovers.bookUpSharePct ?? 0).toFixed(0)}%
+                </span>
+              </div>
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                <div className="rounded-lg border border-emerald-100 bg-emerald-50/60 p-2.5">
+                  <div className="text-[10px] font-bold uppercase tracking-wide text-emerald-800">
+                    Lean up into this time
+                  </div>
+                  <p className="mt-0.5 text-[10px] text-emerald-900/70">More often green into slot</p>
+                  <ul className="mt-2 space-y-1">
+                    {(slotMovers.leanUp || []).length === 0 ? (
+                      <li className="text-[11px] text-slate-500">No clear lean-up names</li>
+                    ) : (
+                      slotMovers.leanUp.map((c) => (
+                        <li key={`lu-${c.symbol}`} className="flex justify-between gap-2 text-[11px]">
+                          <Link
+                            href={`/chart?symbol=${encodeURIComponent(c.symbol)}`}
+                            className="truncate font-semibold text-slate-800 hover:text-indigo-600"
+                          >
+                            {c.name}
+                          </Link>
+                          <span className="shrink-0 tabular-nums font-bold text-emerald-700">
+                            {(c.upSharePct ?? 0).toFixed(0)}% up · avg{" "}
+                            {(c.avgSignedPct ?? 0) >= 0 ? "+" : ""}
+                            {(c.avgSignedPct ?? 0).toFixed(2)}%
+                          </span>
+                        </li>
+                      ))
+                    )}
+                  </ul>
+                </div>
+                <div className="rounded-lg border border-rose-100 bg-rose-50/60 p-2.5">
+                  <div className="text-[10px] font-bold uppercase tracking-wide text-rose-800">
+                    Lean down into this time
+                  </div>
+                  <p className="mt-0.5 text-[10px] text-rose-900/70">More often red into slot</p>
+                  <ul className="mt-2 space-y-1">
+                    {(slotMovers.leanDown || []).length === 0 ? (
+                      <li className="text-[11px] text-slate-500">No clear lean-down names</li>
+                    ) : (
+                      slotMovers.leanDown.map((c) => (
+                        <li key={`ld-${c.symbol}`} className="flex justify-between gap-2 text-[11px]">
+                          <Link
+                            href={`/chart?symbol=${encodeURIComponent(c.symbol)}`}
+                            className="truncate font-semibold text-slate-800 hover:text-indigo-600"
+                          >
+                            {c.name}
+                          </Link>
+                          <span className="shrink-0 tabular-nums font-bold text-rose-700">
+                            {(c.upSharePct ?? 0).toFixed(0)}% up · avg {(c.avgSignedPct ?? 0).toFixed(2)}%
+                          </span>
+                        </li>
+                      ))
+                    )}
+                  </ul>
+                </div>
+                <div className="rounded-lg border border-amber-100 bg-amber-50/60 p-2.5">
+                  <div className="text-[10px] font-bold uppercase tracking-wide text-amber-900">
+                    Highest swing at this time
+                  </div>
+                  <p className="mt-0.5 text-[10px] text-amber-900/70">Largest avg |%| move into slot</p>
+                  <ul className="mt-2 space-y-1">
+                    {(slotMovers.highestSwing || []).length === 0 ? (
+                      <li className="text-[11px] text-slate-500">No swing data</li>
+                    ) : (
+                      slotMovers.highestSwing.map((c) => (
+                        <li key={`hs-${c.symbol}`} className="flex justify-between gap-2 text-[11px]">
+                          <Link
+                            href={`/chart?symbol=${encodeURIComponent(c.symbol)}`}
+                            className="truncate font-semibold text-slate-800 hover:text-indigo-600"
+                          >
+                            {c.name}
+                          </Link>
+                          <span className="shrink-0 tabular-nums font-bold text-amber-800">
+                            |{(c.avgAbsPct ?? 0).toFixed(2)}|% · n={c.samples ?? 0}
+                          </span>
+                        </li>
+                      ))
+                    )}
+                  </ul>
+                </div>
+              </div>
+            </div>
+
+            <div className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+              By day · top 10 up / down
+            </div>
+            <div className="space-y-3 max-h-[28rem] overflow-y-auto pr-1">
+              {slotMovers.days.length === 0 ? (
+                <p className="text-xs text-slate-500">
+                  No slot-to-slot moves for {slotMovers.label} in this window yet.
+                </p>
+              ) : (
+                slotMovers.days.map((day) => (
+                  <div
+                    key={day.date}
+                    className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm"
+                  >
+                    <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-sm font-bold text-slate-900">
+                        {new Date(day.date + "T12:00:00").toLocaleDateString(undefined, {
+                          weekday: "short",
+                          month: "short",
+                          day: "numeric",
+                          year: "numeric",
+                        })}
+                      </div>
+                      <div className="text-[10px] font-semibold text-slate-500">
+                        {slotMovers.label} · n={day.sampleCount} coins
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div>
+                        <div className="mb-1 text-[10px] font-bold uppercase tracking-wide text-emerald-700">
+                          Top 10 up
+                        </div>
+                        <ul className="space-y-0.5">
+                          {day.topUp.map((m) => (
+                            <li
+                              key={`up-${day.date}-${m.symbol}`}
+                              className="flex items-center justify-between gap-2 text-[11px]"
+                            >
+                              <Link
+                                href={`/chart?symbol=${encodeURIComponent(m.symbol)}`}
+                                className="truncate font-semibold text-slate-800 hover:text-indigo-600"
+                              >
+                                {m.name}{" "}
+                                <span className="font-mono text-[10px] text-slate-500">{m.symbol}</span>
+                              </Link>
+                              <span className="shrink-0 tabular-nums font-bold text-emerald-700">
+                                +{m.pct.toFixed(2)}%
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                      <div>
+                        <div className="mb-1 text-[10px] font-bold uppercase tracking-wide text-rose-700">
+                          Top 10 down
+                        </div>
+                        <ul className="space-y-0.5">
+                          {day.topDown.map((m) => (
+                            <li
+                              key={`dn-${day.date}-${m.symbol}`}
+                              className="flex items-center justify-between gap-2 text-[11px]"
+                            >
+                              <Link
+                                href={`/chart?symbol=${encodeURIComponent(m.symbol)}`}
+                                className="truncate font-semibold text-slate-800 hover:text-indigo-600"
+                              >
+                                {m.name}{" "}
+                                <span className="font-mono text-[10px] text-slate-500">{m.symbol}</span>
+                              </Link>
+                              <span className="shrink-0 tabular-nums font-bold text-rose-700">
+                                {m.pct.toFixed(2)}%
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </>
+        )}
+      </section>
 
       {/* Controls */}
       <div className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:flex-row sm:flex-wrap sm:items-end sm:justify-between">
@@ -353,7 +648,7 @@ export default function CalendarView() {
       {/* Single-coin stats */}
       {!loading && !error && selectedSymbol && (
         <div className="space-y-3">
-          {/* <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
             <div className="flex flex-wrap items-center gap-2 min-w-0">
               {currentSortedCoin && (
                 <span className="rounded-full bg-violet-100 px-2.5 py-0.5 text-[11px] font-bold text-violet-800">
@@ -378,7 +673,7 @@ export default function CalendarView() {
                 </div>
               </div>
             )}
-          </div> */}
+          </div>
 
           {recordsWithData.length > 0 && (
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
