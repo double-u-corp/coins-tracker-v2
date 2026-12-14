@@ -9,6 +9,7 @@ import type {
   NearSupportHit,
   RsiOversoldHit,
   LongBiasHit,
+  ShortBiasHit,
 } from "@/lib/homeMonitorScan";
 import { isOlderThanLastPoll, lastCompletedManilaPollSlot, nextManilaPollSlot } from "@/lib/pollWindowCache";
 import { compareByTier, getCoinTier } from "@/lib/coinPriorityTiers";
@@ -50,6 +51,14 @@ const TAG_META: Record<
   long: {
     label: "LONG",
     className: "border-emerald-400 bg-emerald-100 text-emerald-950",
+  },
+  bullish: {
+    label: "Bullish",
+    className: "border-teal-400 bg-teal-100 text-teal-950",
+  },
+  bearish: {
+    label: "Bearish",
+    className: "border-rose-400 bg-rose-100 text-rose-950",
   },
 };
 
@@ -113,6 +122,14 @@ function mergeMonitorHits(snap: HomeMonitorSnapshot | null): MergedHit[] {
   for (const h of snap.longBias || []) {
     upsert(h, "long", {});
   }
+  // Explicit bullish = Spot LONG / STRONG LONG (same engine as chart)
+  const bullishList = snap.bullishBias?.length ? snap.bullishBias : snap.longBias || [];
+  for (const h of bullishList) {
+    upsert(h, "bullish", {});
+  }
+  for (const h of snap.shortBias || []) {
+    upsert(h, "bearish", {});
+  }
 
   return [...map.values()].sort((a, b) => {
     // Multi-tag first, then score
@@ -153,9 +170,11 @@ function HitRow({
             {hit.tags.map((t) => (
               <span
                 key={t}
-                className={`rounded border px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-wide ${TAG_META[t].className}`}
+                className={`rounded border px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-wide ${
+                  TAG_META[t]?.className || "border-slate-200 bg-slate-50 text-slate-700"
+                }`}
               >
-                {TAG_META[t].label}
+                {TAG_META[t]?.label || t}
               </span>
             ))}
             {(hit.stayCount ?? 1) >= 2 && (
@@ -475,6 +494,7 @@ export default function HomeMonitorBoard({
       (snap?.rsiOversold?.length || 0) +
       (snap?.nearSma20?.length || 0) +
       (snap?.longBias?.length || 0) +
+      (snap?.shortBias?.length || 0) +
       watchPlanCoins.length >
     0;
 
@@ -482,6 +502,7 @@ export default function HomeMonitorBoard({
   const nRsi = snap?.rsiOversold?.length || 0;
   const nSma = snap?.nearSma20?.length || 0;
   const nLong = snap?.longBias?.length || 0;
+  const nBear = snap?.shortBias?.length || 0;
 
   return (
     <section className="mb-6 rounded-xl border border-indigo-100 bg-white p-4 shadow-sm space-y-3">
@@ -492,16 +513,19 @@ export default function HomeMonitorBoard({
             Top 8 each: <span className="font-semibold">30d support</span>,{" "}
             <span className="font-semibold">RSI oversold</span>,{" "}
             <span className="font-semibold">near 20 SMA</span>,{" "}
-            <span className="font-semibold">Spot LONG</span> — then{" "}
-            <span className="font-semibold">merged / deduped</span> (up to ~32 unique). Shared coins
-            show multiple labels. LONG uses the same confluence engine as Spot. One bulk scan, saved
-            for reference. Home does not re-scan every visit.
+            <span className="font-semibold">LONG</span>,{" "}
+            <span className="font-semibold">Bullish</span>,{" "}
+            <span className="font-semibold">Bearish</span> — then{" "}
+            <span className="font-semibold">merged / deduped</span>. Shared coins show multiple
+            labels. LONG / Bullish / Bearish use the same Spot confluence engine (SHORT = risk-off,
+            not a short trade). One bulk scan, saved for reference. Home does not re-scan every
+            visit.
           </p>
           {snap?.scannedAt && (
             <>
               <p className="mt-1 text-[11px] font-bold text-indigo-800">
                 Last run: {snap.scannedAtManila || new Date(snap.scannedAt).toLocaleString()} ·{" "}
-                {snap.coinCount} coins scanned · lists {nSupport}+{nRsi}+{nSma}+{nLong} →{" "}
+                {snap.coinCount} coins scanned · lists {nSupport}+{nRsi}+{nSma}+{nLong}+{nBear} →{" "}
                 {merged.length} unique
               </p>
               {isOlderThanLastPoll(snap.scannedAt) ? (
@@ -691,7 +715,7 @@ export default function HomeMonitorBoard({
                     .join(" · ") + ` · ${filtered.length} of ${merged.length}`}
             </h3>
             <p className="text-[11px] text-slate-500">
-              Deduped from support / RSI / 20 SMA / LONG top-8 lists. Scan → now path on each card.
+              Deduped from support / RSI / 20 SMA / LONG / Bullish / Bearish top-8 lists. Scan → now path on each card.
             </p>
           </div>
           {merged.length === 0 ? (
