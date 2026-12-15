@@ -74,6 +74,24 @@ export default async function handler(
     return res.status(405).json({ error: "Method not allowed" });
   }
 
+  const CACHE_ID = "calendar-day-movers-v1";
+  const force = String(req.query.force || "") === "1";
+  if (!force) {
+    try {
+      const log = await prisma.catalystLog.findUnique({ where: { promptId: CACHE_ID } });
+      if (log?.response) {
+        const cached = JSON.parse(log.response) as OkResponse & { cachedAt?: string };
+        if (cached?.days && Array.isArray(cached.days)) {
+          res.setHeader("Cache-Control", "private, max-age=60");
+          res.setHeader("X-Calendar-Cache", "hit");
+          return res.status(200).json(cached);
+        }
+      }
+    } catch {
+      /* recompute */
+    }
+  }
+
   const LOOKBACK_DAYS = 62;
   const cutoff = new Date(Date.now() - LOOKBACK_DAYS * 24 * 60 * 60 * 1000);
   const todayManila = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Manila" });
@@ -269,8 +287,7 @@ export default async function handler(
     .sort((a, b) => b.avgAbsPct - a.avgAbsPct)
     .slice(0, 8);
 
-  res.setHeader("Cache-Control", "private, max-age=120");
-  return res.status(200).json({
+  const payload: OkResponse & { cachedAt: string; cachedAtManila: string } = {
     from: fromManila,
     to: todayManila,
     bookAvgAbsPct: bookN > 0 ? bookSumAbs / bookN : 0,
@@ -279,5 +296,32 @@ export default async function handler(
     leanBearish,
     highestSwing,
     days,
-  });
+    cachedAt: new Date().toISOString(),
+    cachedAtManila: new Date().toLocaleString("en-US", {
+      timeZone: "Asia/Manila",
+      dateStyle: "medium",
+      timeStyle: "short",
+    }),
+  };
+
+  try {
+    await prisma.catalystLog.upsert({
+      where: { promptId: CACHE_ID },
+      create: {
+        promptId: CACHE_ID,
+        category: "Calendar",
+        response: JSON.stringify(payload),
+      },
+      update: {
+        category: "Calendar",
+        response: JSON.stringify(payload),
+      },
+    });
+  } catch {
+    /* non-fatal */
+  }
+
+  res.setHeader("Cache-Control", "private, max-age=120");
+  res.setHeader("X-Calendar-Cache", force ? "refresh" : "miss");
+  return res.status(200).json(payload);
 }

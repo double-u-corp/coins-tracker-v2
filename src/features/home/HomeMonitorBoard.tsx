@@ -60,6 +60,10 @@ const TAG_META: Record<
     label: "Bearish",
     className: "border-rose-400 bg-rose-100 text-rose-950",
   },
+  direction: {
+    label: "Direction",
+    className: "border-slate-400 bg-slate-200 text-slate-900",
+  },
 };
 
 /** Merge top-8 lists → unique coins with multi-tag labels (max ~24). */
@@ -84,6 +88,7 @@ function mergeMonitorHits(snap: HomeMonitorSnapshot | null): MergedHit[] {
         score: h.score,
         tags: [tag],
         stayCount: stay,
+        tradePlan: h.tradePlan,
         ...extra,
       });
       return;
@@ -98,6 +103,12 @@ function mergeMonitorHits(snap: HomeMonitorSnapshot | null): MergedHit[] {
     if (extra?.rsi != null) prev.rsi = extra.rsi;
     if (extra?.distPct != null) prev.distPct = extra.distPct;
     if (extra?.sma20 != null) prev.sma20 = extra.sma20;
+    if (h.tradePlan) {
+      if (!prev.tradePlan) prev.tradePlan = h.tradePlan;
+      else if (tag === "bearish" || h.tradePlan.side === "short") prev.tradePlan = h.tradePlan;
+      else if (prev.tradePlan.side !== "short" && (tag === "long" || tag === "bullish"))
+        prev.tradePlan = h.tradePlan;
+    }
     // Never overwrite frozen first-scan price; bump stay to max across lists
     prev.stayCount = Math.max(prev.stayCount ?? 1, stay);
   };
@@ -129,6 +140,9 @@ function mergeMonitorHits(snap: HomeMonitorSnapshot | null): MergedHit[] {
   }
   for (const h of snap.shortBias || []) {
     upsert(h, "bearish", {});
+  }
+  for (const h of snap.directionAnchors || []) {
+    upsert(h, "direction", {});
   }
 
   return [...map.values()].sort((a, b) => {
@@ -167,24 +181,26 @@ function HitRow({
             </span>
           </div>
           <div className="mt-1 flex flex-wrap gap-1">
-            {hit.tags.map((t) => (
-              <span
-                key={t}
-                className={`rounded border px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-wide ${
-                  TAG_META[t]?.className || "border-slate-200 bg-slate-50 text-slate-700"
-                }`}
-              >
-                {TAG_META[t]?.label || t}
-              </span>
-            ))}
-            {(hit.stayCount ?? 1) >= 2 && (
-              <span
-                className="rounded border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-wide text-slate-700"
-                title="Consecutive monitor runs this coin stayed on the board"
-              >
-                ×{hit.stayCount} runs
-              </span>
-            )}
+            {hit.tags.map((t) => {
+              const stay = Math.max(1, hit.stayCount ?? 1);
+              const base = TAG_META[t]?.label || t;
+              const label = stay >= 2 ? `${base} · ${stay}×` : base;
+              return (
+                <span
+                  key={t}
+                  title={
+                    stay >= 2
+                      ? `${base}: on board for ${stay} consecutive monitor runs`
+                      : base
+                  }
+                  className={`rounded border px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-wide ${
+                    TAG_META[t]?.className || "border-slate-200 bg-slate-50 text-slate-700"
+                  }`}
+                >
+                  {label}
+                </span>
+              );
+            })}
           </div>
           <p className="mt-1 text-[11px] text-slate-600 leading-snug">{hit.detail}</p>
         </div>
@@ -264,6 +280,44 @@ function HitRow({
           </div>
         )}
       </div>
+
+      {hit.tradePlan && (
+        <div
+          className={`mt-2 rounded-lg border px-2.5 py-2 text-[11px] ${
+            hit.tradePlan.side === "long"
+              ? "border-emerald-200 bg-emerald-50/70"
+              : "border-rose-200 bg-rose-50/70"
+          }`}
+        >
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span
+              className={`rounded px-1.5 py-0.5 text-[10px] font-black uppercase tracking-wide ${
+                hit.tradePlan.side === "long"
+                  ? "bg-emerald-600 text-white"
+                  : "bg-rose-600 text-white"
+              }`}
+            >
+              {hit.tradePlan.side === "long" ? "LONG plan" : "SHORT plan"}
+            </span>
+            <span className="font-semibold text-slate-700">
+              Entry ~{formatPhp(hit.tradePlan.entry)}
+            </span>
+            <span className="text-slate-400">·</span>
+            <span className="font-semibold text-slate-700">
+              Stop ~{formatPhp(hit.tradePlan.stop)}
+            </span>
+            {hit.tradePlan.target != null && (
+              <>
+                <span className="text-slate-400">·</span>
+                <span className="font-semibold text-slate-700">
+                  Target ~{formatPhp(hit.tradePlan.target)}
+                </span>
+              </>
+            )}
+          </div>
+          <p className="mt-1 text-[10px] leading-snug text-slate-600">{hit.tradePlan.note}</p>
+        </div>
+      )}
     </div>
   );
 }
@@ -276,7 +330,7 @@ function buildEntryMonitorPrompt(
   const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Manila" });
   const lines: string[] = [];
   lines.push(
-    `You are a neutral crypto research assistant (Philippines PHP spot context — research only).`
+    `You are a neutral crypto research assistant for a Philippines PHP trader who may take **LONG or SHORT** bias (spot buy or short/risk-off — no forced long-only).`
   );
   lines.push(`Analysis date (Manila): **${today}**.`);
   lines.push(``);
@@ -288,7 +342,10 @@ function buildEntryMonitorPrompt(
     `Windows: **past ~30 days**, **present / ~72h**, and **next ~30 days**. Security incidents: last ~90 days if still relevant.`
   );
   lines.push(
-    `Do **not** recommend buy, sell, hold, add, average down, or size. Do **not** rank for entry. The list is only which tickers to research.`
+    `App may suggest LONG or SHORT entry/stop levels — treat those as **hypothesis only**. Research can support, weaken, or flip the side.`
+  );
+  lines.push(
+    `Do **not** invent prices. Prefer verified catalysts over forcing a trade.`
   );
   lines.push(``);
 
@@ -298,6 +355,7 @@ function buildEntryMonitorPrompt(
     name: string;
     tags: string[];
     detail: string;
+    plan?: string;
   };
   const bySym = new Map<string, Row>();
 
@@ -305,12 +363,19 @@ function buildEntryMonitorPrompt(
     const sym = (h.symbol || "").toUpperCase();
     if (!sym) continue;
     const base = h.name || sym.replace(/PHP$/i, "");
-    const tags = h.tags.map((tg) => TAG_META[tg].label);
+    const tags = h.tags.map((tg) => TAG_META[tg]?.label || tg);
+    const tp = h.tradePlan;
+    const plan = tp
+      ? `${tp.side.toUpperCase()} entry ~${tp.entry} · stop ~${tp.stop}${
+          tp.target != null ? ` · target ~${tp.target}` : ""
+        }`
+      : undefined;
     bySym.set(sym, {
       symbol: sym,
       name: base,
       tags,
       detail: h.detail || "monitor",
+      plan,
     });
   }
 
@@ -335,28 +400,30 @@ function buildEntryMonitorPrompt(
 
   lines.push(`## Coins to research (deduped)`);
   lines.push(
-    `Tags are app labels only (30d support / RSI oversold / Near 20 SMA / LONG / Watch·plan) — not buy signals.`
+    `Tags are app labels (30d support / RSI / 20 SMA / LONG / Bullish / Bearish / Watch·plan). Suggested side may be LONG or SHORT.`
   );
   if (!rows.length) {
     lines.push(`(none loaded — run Monitor board scan or flag Monitor=yes on Manage)`);
   } else {
     rows.forEach((r, i) => {
       const tagStr = r.tags.length ? ` · [${r.tags.join(" + ")}]` : "";
+      const planStr = r.plan ? ` · plan: ${r.plan}` : "";
       lines.push(
-        `${i + 1}. **${r.name}** (\`${r.symbol}\`)${tagStr} — ${r.detail}`
+        `${i + 1}. **${r.name}** (\`${r.symbol}\`)${tagStr}${planStr} — ${r.detail}`
       );
     });
   }
   lines.push(``);
 
   lines.push(`## Rules`);
-  lines.push(`- Neutral research only — no trading verdicts.`);
+  lines.push(`- Bias may be **LONG or SHORT** — do not force long-only.`);
+  lines.push(`- Neutral research; catalysts can support either side or say wait.`);
   lines.push(`- Verified sources only; no training-memory headlines; no invented dates.`);
   lines.push(`- Search by **project name / base ticker** (e.g. XLM not XLMPHP).`);
   lines.push(`- Nothing found after search for a category → **none verified** (do not stay silent).`);
   lines.push(``);
   lines.push(`## Output (required)`);
-  lines.push(`1. Short bullets or table: Coin | Past 30d | Present | Next 30d | Security`);
+  lines.push(`1. Short bullets or table: Coin | Side lean (LONG/SHORT/WAIT) | Past 30d | Present | Next 30d | Security`);
   lines.push(`2. **Watch date lines — critical.** For **every** dated catalyst, emit exactly:`);
   lines.push(
     `   \`- **Watch date:** YYYY-MM-DD · unlock|delisting|event|integration|listing|hardfork · short detail\``
@@ -398,10 +465,8 @@ export default function HomeMonitorBoard({
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [promptCopied, setPromptCopied] = useState(false);
-  /** Manage-style chip filter: All or one MonitorTag */
+  /** Manage-style chip filter: All or one MonitorTag (stay ×N is on the tag label, not a separate tab) */
   const [tagFilter, setTagFilter] = useState<MonitorTag | "All">("All");
-  /** Consecutive-run filter: All or exact stayCount (2, 3, 4…) — chip only if any coin has that count */
-  const [stayFilter, setStayFilter] = useState<number | "All">("All");
 
   const trackedUniverse = universe.filter(
     (c) => (c as { trackingEnabled?: boolean }).trackingEnabled !== false
@@ -414,22 +479,6 @@ export default function HomeMonitorBoard({
 
   const merged = useMemo(() => mergeMonitorHits(snap), [snap]);
 
-  /** Distinct stay counts ≥ 2 that exist in this snapshot (sorted). */
-  const stayLevels = useMemo(() => {
-    const set = new Set<number>();
-    for (const h of merged) {
-      const n = Math.max(1, h.stayCount ?? 1);
-      if (n >= 2) set.add(n);
-    }
-    return [...set].sort((a, b) => a - b);
-  }, [merged]);
-
-  // Drop stay filter if that level vanished after a re-scan
-  useEffect(() => {
-    if (stayFilter !== "All" && !stayLevels.includes(stayFilter)) {
-      setStayFilter("All");
-    }
-  }, [stayLevels, stayFilter]);
 
   const tagCount = useCallback(
     (t: MonitorTag | "All") => {
@@ -439,21 +488,26 @@ export default function HomeMonitorBoard({
     [merged]
   );
 
-  const stayCountAt = useCallback(
-    (n: number) => merged.filter((h) => Math.max(1, h.stayCount ?? 1) === n).length,
-    [merged]
-  );
+  /** Highest consecutive-run count among coins carrying each tag (for chip labels). */
+  const maxStayByTag = useMemo(() => {
+    const m = {} as Record<MonitorTag, number>;
+    for (const h of merged) {
+      const stay = Math.max(1, h.stayCount ?? 1);
+      for (const t of h.tags) {
+        m[t] = Math.max(m[t] ?? 0, stay);
+      }
+    }
+    return m;
+  }, [merged]);
+
 
   const filtered = useMemo(() => {
     let list = merged;
     if (tagFilter !== "All") {
       list = list.filter((h) => h.tags.includes(tagFilter));
     }
-    if (stayFilter !== "All") {
-      list = list.filter((h) => Math.max(1, h.stayCount ?? 1) === stayFilter);
-    }
     return list;
-  }, [merged, tagFilter, stayFilter]);
+  }, [merged, tagFilter]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -495,6 +549,7 @@ export default function HomeMonitorBoard({
       (snap?.nearSma20?.length || 0) +
       (snap?.longBias?.length || 0) +
       (snap?.shortBias?.length || 0) +
+      (snap?.directionAnchors?.length || 0) +
       watchPlanCoins.length >
     0;
 
@@ -515,11 +570,11 @@ export default function HomeMonitorBoard({
             <span className="font-semibold">near 20 SMA</span>,{" "}
             <span className="font-semibold">LONG</span>,{" "}
             <span className="font-semibold">Bullish</span>,{" "}
-            <span className="font-semibold">Bearish</span> — then{" "}
-            <span className="font-semibold">merged / deduped</span>. Shared coins show multiple
-            labels. LONG / Bullish / Bearish use the same Spot confluence engine (SHORT = risk-off,
-            not a short trade). One bulk scan, saved for reference. Home does not re-scan every
-            visit.
+            <span className="font-semibold">Bearish</span>.{" "}
+            <span className="font-semibold">BTC · ETH · XAUT</span> always listed as{" "}
+            <span className="font-semibold">Direction</span> flow. Stay counts appear on labels
+            (e.g. RSI oversold · 2×) — no separate runs tab. LONG/SHORT plans use Spot confluence.
+            One bulk scan; Home does not re-scan every visit.
           </p>
           {snap?.scannedAt && (
             <>
@@ -632,17 +687,16 @@ export default function HomeMonitorBoard({
                     : `${TAG_META[t].className} opacity-80 hover:opacity-100`
                 }`}
               >
-                {TAG_META[t].label} <span className="opacity-70">{count}</span>
+                {TAG_META[t].label}
+                {(maxStayByTag[t] ?? 0) >= 2 ? ` · ${maxStayByTag[t]}×` : ""}{" "}
+                <span className="opacity-70">{count}</span>
               </button>
             );
           })}
-          {(tagFilter !== "All" || stayFilter !== "All") && (
+          {tagFilter !== "All" && (
             <button
               type="button"
-              onClick={() => {
-                setTagFilter("All");
-                setStayFilter("All");
-              }}
+              onClick={() => setTagFilter("All")}
               className="ml-1 text-[11px] text-gray-500 underline hover:text-gray-800"
             >
               Clear filters
@@ -655,49 +709,6 @@ export default function HomeMonitorBoard({
         </div>
       )}
 
-      {/* Stay-count chips — only levels that exist (≥2 runs) */}
-      {stayLevels.length > 0 && (
-        <div
-          role="group"
-          aria-label="Filter monitor board by consecutive runs"
-          className="flex flex-wrap items-center gap-1.5"
-        >
-          <span className="mr-0.5 text-[11px] font-semibold text-slate-500">Runs</span>
-          <button
-            type="button"
-            aria-pressed={stayFilter === "All"}
-            onClick={() => setStayFilter("All")}
-            className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
-              stayFilter === "All"
-                ? "border-indigo-600 bg-indigo-600 text-white"
-                : "border-gray-300 bg-white text-gray-700 hover:bg-gray-50"
-            }`}
-          >
-            Any run
-          </button>
-          {stayLevels.map((n) => {
-            const active = stayFilter === n;
-            const count = stayCountAt(n);
-            return (
-              <button
-                type="button"
-                key={n}
-                aria-pressed={active}
-                onClick={() => setStayFilter(active ? "All" : n)}
-                title={`Coins on the board for exactly ${n} consecutive monitor runs`}
-                className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
-                  active
-                    ? "border-fuchsia-600 bg-fuchsia-600 text-white"
-                    : "border-fuchsia-200 bg-fuchsia-50 text-fuchsia-900 hover:bg-fuchsia-100"
-                }`}
-              >
-                ×{n} run{n === 1 ? "" : "s"} <span className="opacity-70">{count}</span>
-              </button>
-            );
-          })}
-        </div>
-      )}
-
       {error && <p className="text-xs text-rose-600">{error}</p>}
       {loading && <p className="text-xs text-slate-500">Loading last snapshot…</p>}
 
@@ -705,14 +716,9 @@ export default function HomeMonitorBoard({
         <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3 space-y-2">
           <div>
             <h3 className="text-sm font-extrabold text-slate-900">
-              {tagFilter === "All" && stayFilter === "All"
+              {tagFilter === "All"
                 ? `Merged watchlist · ${merged.length} coin${merged.length === 1 ? "" : "s"}`
-                : [
-                    tagFilter !== "All" ? TAG_META[tagFilter].label : null,
-                    stayFilter !== "All" ? `×${stayFilter} runs` : null,
-                  ]
-                    .filter(Boolean)
-                    .join(" · ") + ` · ${filtered.length} of ${merged.length}`}
+                : `${TAG_META[tagFilter].label} · ${filtered.length} of ${merged.length}`}
             </h3>
             <p className="text-[11px] text-slate-500">
               Deduped from support / RSI / 20 SMA / LONG / Bullish / Bearish top-8 lists. Scan → now path on each card.

@@ -40,6 +40,8 @@ type CoinSlotSummary = {
 type SlotMoversResponse = {
   hour: number | null;
   label: string;
+  cachedAt?: string;
+  cachedAtManila?: string;
   from: string;
   to: string;
   bookAvgAbsPct?: number;
@@ -78,6 +80,8 @@ type DayMoversResponse = {
   leanBearish?: CoinDaySummary[];
   highestSwing?: CoinDaySummary[];
   days: DayBiasRow[];
+  cachedAt?: string;
+  cachedAtManila?: string;
 };
 
 const SLOT_PILL_LABELS: Record<number, string> = {
@@ -158,12 +162,17 @@ export default function CalendarView() {
   const [dayMovers, setDayMovers] = useState<DayMoversResponse | null>(null);
   const [dayLoading, setDayLoading] = useState(false);
   const [dayError, setDayError] = useState<string | null>(null);
+  const [dayForce, setDayForce] = useState(0);
+  const [slotForce, setSlotForce] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
     setSlotLoading(true);
     setSlotError(null);
-    const qs = slotHour ? `?hour=${encodeURIComponent(slotHour)}` : "";
+    const params = new URLSearchParams();
+    if (slotHour) params.set("hour", slotHour);
+    if (slotForce > 0) params.set("force", "1");
+    const qs = params.toString() ? `?${params}` : "";
     fetch(`/api/calendar-slot-movers${qs}`)
       .then(async (res) => {
         const data = await res.json();
@@ -185,13 +194,14 @@ export default function CalendarView() {
     return () => {
       cancelled = true;
     };
-  }, [slotHour]);
+  }, [slotHour, slotForce]);
 
   useEffect(() => {
     let cancelled = false;
     setDayLoading(true);
     setDayError(null);
-    fetch("/api/calendar-day-movers")
+    const dayQs = dayForce > 0 ? "?force=1" : "";
+    fetch(`/api/calendar-day-movers${dayQs}`)
       .then(async (res) => {
         const data = await res.json();
         if (!res.ok) throw new Error(data?.error || "Failed to load day movers");
@@ -212,7 +222,7 @@ export default function CalendarView() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [dayForce]);
 
   const monthLabel = monthCursor.toLocaleDateString(undefined, {
     month: "long",
@@ -438,15 +448,32 @@ export default function CalendarView() {
       {/* Daily bias · open→close per Manila day (~2 months) */}
       <section className="rounded-2xl border border-teal-200 bg-gradient-to-br from-teal-50/90 via-white to-cyan-50/40 p-4 shadow-sm space-y-4">
         <div>
-          <h2 className="text-base font-extrabold text-slate-900">Daily bias · bullish / bearish</h2>
-          <p className="mt-1 text-[11px] leading-relaxed text-slate-600">
-            Each Manila day: first poll → last poll per coin. Day is{" "}
-            <span className="font-semibold text-emerald-700">bullish</span> if ≥50% of coins finished
-            up, else <span className="font-semibold text-rose-700">bearish</span>. Top 8 each way.
-            Window ≈ last 2 months
-            {dayMovers ? ` (${dayMovers.from} → ${dayMovers.to})` : ""}. BTC/ETH/XAUT excluded. Not a
-            buy signal.
-          </p>
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h2 className="text-base font-extrabold text-slate-900">Daily bias · bullish / bearish</h2>
+              <p className="mt-1 text-[11px] leading-relaxed text-slate-600">
+                Each Manila day: first poll → last poll per coin. Day is{" "}
+                <span className="font-semibold text-emerald-700">bullish</span> if ≥50% of coins finished
+                up, else <span className="font-semibold text-rose-700">bearish</span>. Top 8 each way.
+                Window ≈ last 2 months
+                {dayMovers ? ` (${dayMovers.from} → ${dayMovers.to})` : ""}. BTC/ETH/XAUT excluded. Not a
+                buy signal.
+              </p>
+              {dayMovers?.cachedAtManila && (
+                <p className="mt-1 text-[10px] font-semibold text-teal-800">
+                  Cached: {dayMovers.cachedAtManila} Manila · reuse until you refresh
+                </p>
+              )}
+            </div>
+            <button
+              type="button"
+              disabled={dayLoading}
+              onClick={() => setDayForce((n) => n + 1)}
+              className="shrink-0 rounded-md border border-teal-300 bg-white px-2.5 py-1 text-[11px] font-bold text-teal-900 hover:bg-teal-50 disabled:opacity-50"
+            >
+              {dayLoading ? "…" : "↻ Refresh day data"}
+            </button>
+          </div>
         </div>
 
         {dayLoading && (
@@ -651,16 +678,33 @@ export default function CalendarView() {
       {/* 3h poll slot → summary + top 10 up / down per day (~2 months) */}
       <section className="rounded-2xl border border-indigo-200 bg-gradient-to-br from-indigo-50/90 via-white to-violet-50/40 p-4 shadow-sm space-y-4">
         <div>
-          <h2 className="text-base font-extrabold text-slate-900">3h poll · book movers</h2>
-          <p className="mt-1 text-[11px] leading-relaxed text-slate-600">
-            Window ≈ last 2 months
-            {slotMovers ? ` (${slotMovers.from} → ${slotMovers.to})` : ""}. Summary loads
-            automatically across <span className="font-semibold">all 3h slots</span> (lean{" "}
-            <span className="font-semibold text-emerald-700">up</span> /{" "}
-            <span className="font-semibold text-rose-700">down</span> / highest swing). Optional:
-            tap a Manila time for per-day top 10 at that hour. BTC/ETH/XAUT excluded. Not a buy
-            signal.
-          </p>
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h2 className="text-base font-extrabold text-slate-900">3h poll · book movers</h2>
+              <p className="mt-1 text-[11px] leading-relaxed text-slate-600">
+                Window ≈ last 2 months
+                {slotMovers ? ` (${slotMovers.from} → ${slotMovers.to})` : ""}. Summary loads
+                automatically across <span className="font-semibold">all 3h slots</span> (lean{" "}
+                <span className="font-semibold text-emerald-700">up</span> /{" "}
+                <span className="font-semibold text-rose-700">down</span> / highest swing). Optional:
+                tap a Manila time for per-day top 10 at that hour. BTC/ETH/XAUT excluded. Not a buy
+                signal.
+              </p>
+              {slotMovers?.cachedAtManila && (
+                <p className="mt-1 text-[10px] font-semibold text-indigo-800">
+                  Cached: {slotMovers.cachedAtManila} Manila · reuse until you refresh
+                </p>
+              )}
+            </div>
+            <button
+              type="button"
+              disabled={slotLoading}
+              onClick={() => setSlotForce((n) => n + 1)}
+              className="shrink-0 rounded-md border border-indigo-300 bg-white px-2.5 py-1 text-[11px] font-bold text-indigo-900 hover:bg-indigo-50 disabled:opacity-50"
+            >
+              {slotLoading ? "…" : "↻ Refresh 3h data"}
+            </button>
+          </div>
         </div>
 
         <div className="flex flex-wrap gap-2" role="group" aria-label="Manila poll slot">

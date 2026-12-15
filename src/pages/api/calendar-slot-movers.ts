@@ -311,7 +311,7 @@ export default async function handler(
     .slice(0, 8);
 
   res.setHeader("Cache-Control", "private, max-age=120");
-  return res.status(200).json({
+  const payload: OkResponse & { cachedAt: string; cachedAtManila: string } = {
     hour: targetHour,
     label: targetHour != null ? SLOT_LABELS[targetHour] : "All 3h poll slots",
     from: fromManila,
@@ -322,5 +322,32 @@ export default async function handler(
     leanDown,
     highestSwing,
     days,
-  });
+    cachedAt: new Date().toISOString(),
+    cachedAtManila: new Date().toLocaleString("en-US", {
+      timeZone: "Asia/Manila",
+      dateStyle: "medium",
+      timeStyle: "short",
+    }),
+  };
+
+  try {
+    await prisma.catalystLog.upsert({
+      where: { promptId: CACHE_ID },
+      create: {
+        promptId: CACHE_ID,
+        category: "Calendar",
+        response: JSON.stringify(payload),
+      },
+      update: {
+        category: "Calendar",
+        response: JSON.stringify(payload),
+      },
+    });
+  } catch {
+    /* non-fatal */
+  }
+
+  res.setHeader("Cache-Control", "private, max-age=120");
+  res.setHeader("X-Calendar-Cache", force ? "refresh" : "miss");
+  return res.status(200).json(payload);
 }

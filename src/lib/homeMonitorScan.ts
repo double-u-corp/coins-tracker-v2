@@ -9,16 +9,38 @@ import {
   calculateRSIAt,
   calculateSMAAt,
   computeConfluenceSignal,
+  getSupportResistance,
+  resolveVolatilityATR,
 } from "@/features/chart/Technicals";
 import type { ChartPoint } from "@/validators/recordSchema";
 
 export const HOME_MONITOR_PROMPT_ID = "home-monitor-scan";
 export const HOME_MONITOR_CATEGORY = "HomeMonitor";
 
-const SKIP = new Set(["BTCPHP", "BTC", "ETHPHP", "ETH", "XAUTPHP", "XAUT"]);
+/** Direction flow anchors — always included on the monitor board (not ranked out). */
+const DIRECTION_SYMBOLS = new Set(["BTCPHP", "ETHPHP", "XAUTPHP", "BTC", "ETH", "XAUT"]);
 const DAYS = 100;
 
-export type MonitorTag = "support" | "rsi" | "sma20" | "long" | "bullish" | "bearish";
+export type MonitorTag =
+  | "support"
+  | "rsi"
+  | "sma20"
+  | "long"
+  | "bullish"
+  | "bearish"
+  | "direction";
+
+export type TradeSide = "long" | "short";
+
+/** Suggested levels for monitor (spot or short) — not auto-orders. */
+export type MonitorTradePlan = {
+  side: TradeSide;
+  entry: number;
+  stop: number;
+  /** Optional take-profit reference */
+  target: number | null;
+  note: string;
+};
 
 export type MonitorHitBase = {
   symbol: string;
@@ -32,6 +54,8 @@ export type MonitorHitBase = {
    * 1 = first appearance this streak; increments only while it remains on successive runs.
    */
   stayCount?: number;
+  /** Suggested entry / stop from scan (recomputed each run). */
+  tradePlan?: MonitorTradePlan;
 };
 
 export type NearSupportHit = MonitorHitBase & {
@@ -89,6 +113,8 @@ export type HomeMonitorSnapshot = {
   bullishBias?: LongBiasHit[];
   /** Top 8 Spot SHORT / STRONG SHORT (risk-off). */
   shortBias?: ShortBiasHit[];
+  /** Always BTC / ETH / XAUT when tracked — market direction flow only. */
+  directionAnchors?: MonitorHitBase[];
 };
 
 function manilaLabel(d = new Date()): string {
@@ -129,6 +155,117 @@ function toDailyPoints(
       low: b.low,
       close: b.close,
     }));
+}
+
+
+/**
+ * Suggest side + entry/stop using Spot confluence + 30d range (same engine as chart).
+ * - Bearish bias → short plan
+ * - Bullish bias → long plan
+ * - Support / RSI oversold without bias → lean long (discount)
+ * - Extended upper range without bias → lean short
+ */
+function suggestTradePlan(
+  points: ChartPoint[],
+  hint: "support" | "rsi" | "sma20" | "long" | "short" | "neutral" = "neutral"
+): MonitorTradePlan | null {
+  if (points.length < 8) return null;
+  const last = points[points.length - 1];
+  const price = last.close ?? last.high;
+  if (!(price > 0)) return null;
+
+  const sr = getSupportResistance(points, 30);
+  const support = sr?.support ?? null;
+  const resistance = sr?.resistance ?? null;
+  const atr = resolveVolatilityATR(points, 14);
+  const atrBuf =
+    atr != null && atr > 0
+      ? atr * 1.5
+      : support != null && support > 0
+        ? support * 0.03
+        : price * 0.03;
+
+  let bias = "NEUTRAL";
+  let confScore = 0;
+  if (points.length >= 20) {
+    try {
+      const c = computeConfluenceSignal(points, { currentPrice: price, mode: "spot" });
+      bias = c.bias || "NEUTRAL";
+      confScore = c.score ?? 0;
+    } catch {
+      /* keep neutral */
+    }
+  }
+
+  const range =
+    support != null && resistance != null && resistance > support
+      ? resistance - support
+      : null;
+  const posInRange =
+    range != null && support != null ? (price - support) / range : 0.5;
+
+  let side: TradeSide;
+  if (bias.includes("SHORT") || hint === "short") {
+    side = "short";
+  } else if (bias.includes("LONG") || hint === "long") {
+    side = "long";
+  } else if (hint === "support" || hint === "rsi") {
+    // Discount zone → prefer long unless clearly upper range
+    side = posInRange > 0.66 ? "short" : "long";
+  } else if (hint === "sma20") {
+    side = confScore < 0 || posInRange > 0.6 ? "short" : "long";
+  } else {
+    side = confScore < 0 || posInRange > 0.55 ? "short" : "long";
+  }
+
+  if (side === "long") {
+    const entry =
+      support != null && support > 0
+        ? Math.min(price, support * 1.01)
+        : price;
+    const stopRaw =
+      support != null && support > 0 ? support - atrBuf : price - atrBuf;
+    const stop = Math.min(stopRaw, entry * 0.985);
+    const target =
+      resistance != null && resistance > entry ? resistance : null;
+    const note =
+      bias.includes("LONG")
+        ? `Spot bias ${bias} · long near support`
+        : hint === "support" || hint === "rsi"
+          ? `Discount zone (${hint}) · lean long · bias ${bias}`
+          : `Lean long · bias ${bias}`;
+    return {
+      side: "long",
+      entry: Number(entry.toFixed(6)),
+      stop: Number(Math.max(stop, 0).toFixed(6)),
+      target: target != null ? Number(target.toFixed(6)) : null,
+      note,
+    };
+  }
+
+  // short
+  const entry =
+    resistance != null && resistance > 0
+      ? Math.max(price, resistance * 0.99)
+      : price;
+  const stopRaw =
+    resistance != null && resistance > 0
+      ? resistance + atrBuf
+      : price + atrBuf;
+  const stop = Math.max(stopRaw, entry * 1.015);
+  const target =
+    support != null && support < entry ? support : null;
+  const note =
+    bias.includes("SHORT")
+      ? `Spot bias ${bias} · short / risk-off plan`
+      : `Lean short · bias ${bias} · upper/weak zone`;
+  return {
+    side: "short",
+    entry: Number(entry.toFixed(6)),
+    stop: Number(stop.toFixed(6)),
+    target: target != null ? Number(target.toFixed(6)) : null,
+    note,
+  };
 }
 
 function scoreNearSupport(points: ChartPoint[]): Omit<NearSupportHit, "symbol" | "name"> | null {
@@ -303,7 +440,7 @@ function scoreLongBias(points: ChartPoint[]): Omit<LongBiasHit, "symbol" | "name
   };
 }
 
-/** Spot SHORT / STRONG SHORT — same engine as chart; risk-off only (no short recommendation). */
+/** Spot SHORT / STRONG SHORT — same engine as chart; used for short-side entry/stop plans. */
 function scoreShortBias(points: ChartPoint[]): Omit<ShortBiasHit, "symbol" | "name"> | null {
   if (points.length < 20) return null;
   const price = points[points.length - 1].close ?? points[points.length - 1].high;
@@ -340,6 +477,7 @@ export async function loadHomeMonitorSnapshot(): Promise<HomeMonitorSnapshot | n
     if (!Array.isArray(j.longBias)) j.longBias = [];
     if (!Array.isArray(j.bullishBias)) j.bullishBias = j.longBias || [];
     if (!Array.isArray(j.shortBias)) j.shortBias = [];
+    if (!Array.isArray(j.directionAnchors)) j.directionAnchors = [];
     if (!Array.isArray(j.nearSupport)) j.nearSupport = [];
     if (!Array.isArray(j.rsiOversold)) j.rsiOversold = [];
     if (!Array.isArray(j.fastPump)) j.fastPump = [];
@@ -365,6 +503,7 @@ function previousBoardStreak(
     prev.longBias || [],
     prev.bullishBias || [],
     prev.shortBias || [],
+    prev.directionAnchors || [],
     prev.fastPump || [],
   ];
   for (const list of lists) {
@@ -420,7 +559,7 @@ export async function runHomeMonitorScan(): Promise<HomeMonitorSnapshot> {
       orderBy: { symbol: "asc" },
     });
   }
-  const active = coins.filter((c) => !SKIP.has(c.symbol.toUpperCase()));
+  const active = coins; // include BTC/ETH/XAUT as direction anchors
   const ids = active.map((c) => c.id);
   const records = await prisma.record.findMany({
     where: { coinId: { in: ids }, createdAt: { gte: cutoff } },
@@ -446,17 +585,74 @@ export async function runHomeMonitorScan(): Promise<HomeMonitorSnapshot> {
     const points = toDailyPoints(rows);
     const name = c.name || c.symbol.replace(/PHP$/i, "");
     const ns = scoreNearSupport(points);
-    if (ns) near.push({ symbol: c.symbol, name, ...ns });
+    if (ns) {
+      const plan = suggestTradePlan(points, "support");
+      near.push({ symbol: c.symbol, name, ...ns, tradePlan: plan ?? undefined });
+    }
     const fp = scoreFastPump(points);
-    if (fp) pump.push({ symbol: c.symbol, name, ...fp });
+    if (fp) {
+      const plan = suggestTradePlan(points, "sma20");
+      pump.push({ symbol: c.symbol, name, ...fp, tradePlan: plan ?? undefined });
+    }
     const rs = scoreRsi(points);
-    if (rs) rsiHits.push({ symbol: c.symbol, name, ...rs });
+    if (rs) {
+      const plan = suggestTradePlan(points, "rsi");
+      rsiHits.push({ symbol: c.symbol, name, ...rs, tradePlan: plan ?? undefined });
+    }
     const sm = scoreNearSma20(points);
-    if (sm) smaHits.push({ symbol: c.symbol, name, ...sm });
+    if (sm) {
+      const plan = suggestTradePlan(points, "sma20");
+      smaHits.push({ symbol: c.symbol, name, ...sm, tradePlan: plan ?? undefined });
+    }
     const lg = scoreLongBias(points);
-    if (lg) longHits.push({ symbol: c.symbol, name, ...lg });
+    if (lg) {
+      const plan = suggestTradePlan(points, "long");
+      longHits.push({ symbol: c.symbol, name, ...lg, tradePlan: plan ?? undefined });
+    }
     const sh = scoreShortBias(points);
-    if (sh) shortHits.push({ symbol: c.symbol, name, ...sh });
+    if (sh) {
+      const plan = suggestTradePlan(points, "short");
+      shortHits.push({ symbol: c.symbol, name, ...sh, tradePlan: plan ?? undefined });
+    }
+  }
+
+  // Mandatory direction anchors (BTC / ETH / XAUT) — not top-8 ranked out
+  const directionHits: MonitorHitBase[] = [];
+  for (const c of active) {
+    const symU = c.symbol.toUpperCase();
+    if (!DIRECTION_SYMBOLS.has(symU) && !DIRECTION_SYMBOLS.has(symU.replace(/PHP$/, ""))) {
+      continue;
+    }
+    const rows = byCoin.get(c.id) || [];
+    const points = toDailyPoints(rows);
+    const name = c.name || c.symbol.replace(/PHP$/i, "");
+    const price =
+      points.length > 0
+        ? points[points.length - 1].close ?? points[points.length - 1].high
+        : 0;
+    if (!(price > 0)) continue;
+    let bias = "NEUTRAL";
+    let confScore = 0;
+    if (points.length >= 20) {
+      try {
+        const cfn = computeConfluenceSignal(points, { currentPrice: price, mode: "spot" });
+        bias = cfn.bias || "NEUTRAL";
+        confScore = cfn.score ?? 0;
+      } catch {
+        /* keep neutral */
+      }
+    }
+    const hint =
+      bias.includes("SHORT") ? "short" : bias.includes("LONG") ? "long" : "neutral";
+    const plan = suggestTradePlan(points, hint as "long" | "short" | "neutral");
+    directionHits.push({
+      symbol: c.symbol,
+      name,
+      priceAtScan: price,
+      detail: `Direction flow · ${bias} (score ${confScore >= 0 ? "+" : ""}${confScore})`,
+      score: 1000 + Math.abs(confScore), // keep near top when sorting tags
+      tradePlan: plan ?? undefined,
+    });
   }
 
   near.sort((a, b) => b.score - a.score);
@@ -480,6 +676,7 @@ export async function runHomeMonitorScan(): Promise<HomeMonitorSnapshot> {
     // Bullish = same Spot LONG list (explicit category for filters)
     bullishBias: applyStreak(longHits.slice(0, 8), prevMap),
     shortBias: applyStreak(shortHits.slice(0, 8), prevMap),
+    directionAnchors: applyStreak(directionHits, prevMap),
   };
 
   await prisma.catalystLog.upsert({
