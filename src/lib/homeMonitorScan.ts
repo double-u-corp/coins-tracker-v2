@@ -17,8 +17,6 @@ import type { ChartPoint } from "@/validators/recordSchema";
 export const HOME_MONITOR_PROMPT_ID = "home-monitor-scan";
 export const HOME_MONITOR_CATEGORY = "HomeMonitor";
 
-/** Direction flow anchors — always included on the monitor board (not ranked out). */
-const DIRECTION_SYMBOLS = new Set(["BTCPHP", "ETHPHP", "XAUTPHP", "BTC", "ETH", "XAUT"]);
 const DAYS = 100;
 
 export type MonitorTag =
@@ -616,45 +614,6 @@ export async function runHomeMonitorScan(): Promise<HomeMonitorSnapshot> {
     }
   }
 
-  // Mandatory direction anchors (BTC / ETH / XAUT) — not top-8 ranked out
-  const directionHits: MonitorHitBase[] = [];
-  for (const c of active) {
-    const symU = c.symbol.toUpperCase();
-    if (!DIRECTION_SYMBOLS.has(symU) && !DIRECTION_SYMBOLS.has(symU.replace(/PHP$/, ""))) {
-      continue;
-    }
-    const rows = byCoin.get(c.id) || [];
-    const points = toDailyPoints(rows);
-    const name = c.name || c.symbol.replace(/PHP$/i, "");
-    const price =
-      points.length > 0
-        ? points[points.length - 1].close ?? points[points.length - 1].high
-        : 0;
-    if (!(price > 0)) continue;
-    let bias = "NEUTRAL";
-    let confScore = 0;
-    if (points.length >= 20) {
-      try {
-        const cfn = computeConfluenceSignal(points, { currentPrice: price, mode: "spot" });
-        bias = cfn.bias || "NEUTRAL";
-        confScore = cfn.score ?? 0;
-      } catch {
-        /* keep neutral */
-      }
-    }
-    const hint =
-      bias.includes("SHORT") ? "short" : bias.includes("LONG") ? "long" : "neutral";
-    const plan = suggestTradePlan(points, hint as "long" | "short" | "neutral");
-    directionHits.push({
-      symbol: c.symbol,
-      name,
-      priceAtScan: price,
-      detail: `Direction flow · ${bias} (score ${confScore >= 0 ? "+" : ""}${confScore})`,
-      score: 1000 + Math.abs(confScore), // keep near top when sorting tags
-      tradePlan: plan ?? undefined,
-    });
-  }
-
   near.sort((a, b) => b.score - a.score);
   pump.sort((a, b) => b.score - a.score);
   rsiHits.sort((a, b) => b.score - a.score);
@@ -676,7 +635,8 @@ export async function runHomeMonitorScan(): Promise<HomeMonitorSnapshot> {
     // Bullish = same Spot LONG list (explicit category for filters)
     bullishBias: applyStreak(longHits.slice(0, 8), prevMap),
     shortBias: applyStreak(shortHits.slice(0, 8), prevMap),
-    directionAnchors: applyStreak(directionHits, prevMap),
+    // BTC / ETH / XAUT → Home “Market direction anchors” (3h UI), not this snapshot board
+    directionAnchors: [],
   };
 
   await prisma.catalystLog.upsert({

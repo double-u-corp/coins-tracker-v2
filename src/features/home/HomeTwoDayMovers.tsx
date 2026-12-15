@@ -37,20 +37,26 @@ async function fetchTopMovers2d(): Promise<Mover[]> {
   }));
 }
 
-export async function fetchPollSeries(symbol: string, force = false): Promise<PollPoint[]> {
-  const cacheKey = `3h:${symbol.toUpperCase()}`;
+export async function fetchPollSeries(
+  symbol: string,
+  force = false,
+  hours = 48
+): Promise<PollPoint[]> {
+  const h = Math.max(8, Math.min(336, Math.round(hours)));
+  const cacheKey = `3h:${symbol.toUpperCase()}:h${h}`;
   if (!force) {
     const cached = readChartCache<PollPoint[]>(cacheKey);
     if (cached && cached.length > 0) return cached;
   }
   const res = await fetch(
-    `/api/coins?type=chart&symbol=${encodeURIComponent(symbol)}&granularity=3h&hours=48`
+    `/api/coins?type=chart&symbol=${encodeURIComponent(symbol)}&granularity=3h&hours=${h}`
   );
   if (!res.ok) return [];
   const json = await res.json();
   const pointsRaw = Array.isArray(json.points) ? json.points : [];
+  const maxPts = Math.ceil(h / 3) + 4;
   const out: PollPoint[] = [];
-  for (const pt of pointsRaw.slice(-24)) {
+  for (const pt of pointsRaw.slice(-maxPts)) {
     const raw = pt.period || pt.label;
     const tms = new Date(raw).getTime();
     if (!Number.isFinite(tms)) continue;

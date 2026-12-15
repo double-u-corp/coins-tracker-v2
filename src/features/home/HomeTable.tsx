@@ -27,6 +27,13 @@ import HomeMacroWatch from "./HomeMacroWatch";
 import JournalSidebar from "@/features/chart/JournalSidebar";
 import PriceUpdateModal from "./PriceUpdateModal";
 import type { CoinSummary } from "@/validators/recordSchema";
+import {
+  fetchPollSeries,
+  fetchDailyForSma,
+  MoverLineChart,
+  type PollPoint,
+  type DailyPt,
+} from "./HomeTwoDayMovers";
 
 
 
@@ -489,8 +496,7 @@ function MiniBarometer({
 export default function HomeTable() {
   const [bookLeanSnippet, setBookLeanSnippet] = useState<string | null>(null);
   const [macroTriviaSnippet, setMacroTriviaSnippet] = useState<string | null>(null);
-  const [macroAsOf, setMacroAsOf] = useState<string | null>(null);
-  const [didYouKnow, setDidYouKnow] = useState<{ text: string; source: string } | null>(null);
+  const [didYouKnow, setDidYouKnow] = useState<string | null>(null);
   const [nextCronLabel, setNextCronLabel] = useState("Calculating…");
 
   useEffect(() => {
@@ -534,23 +540,10 @@ export default function HomeTable() {
         slots?: { hour: number; label: string; avgAbsPct: number; intensity: string }[];
         dayFlow?: { label: string; upSharePct: number; avgSignedPct: number }[];
         guidance?: string[];
-        /** Pool saved by Full weekly analysis for exactly this purpose */
-        didYouKnow?: string[];
-        generatedAt?: string | null;
-        cacheUpdatedAt?: string | null;
         fromCache?: boolean;
       };
-      /** "Dec 8" in Manila time — shows how old a saved analysis is */
-      const asOf = (iso?: string | null) =>
-        iso && !Number.isNaN(new Date(iso).getTime())
-          ? new Date(iso).toLocaleDateString("en-US", {
-              timeZone: "Asia/Manila",
-              month: "short",
-              day: "numeric",
-            })
-          : null;
       const leanParts: string[] = [];
-      let tipsPool: { text: string; source: string }[] = [];
+      let tipsPool: string[] = [];
       let slotsForNext: TimingSnap["slots"] | undefined;
 
       for (const d of [7, 14, 28] as const) {
@@ -571,17 +564,10 @@ export default function HomeTable() {
             );
           }
           if (json.slots?.length && !slotsForNext) slotsForNext = json.slots;
-          const usable = (g: string) =>
-            Boolean(g) &&
-            !String(g).startsWith("No cached analysis") &&
-            !String(g).startsWith("No Did-you-know yet") &&
-            String(g).length > 20;
-          // Prefer the Did-you-know pool saved by Full weekly analysis; guidance is only a fallback
-          const pool = (json.didYouKnow || []).filter(usable);
-          const tips = pool.length ? pool : (json.guidance || []).filter(usable);
-          const when = asOf(json.generatedAt ?? json.cacheUpdatedAt);
-          const source = `${usedDays}d analysis${when ? ` · ${when}` : ""}`;
-          if (tips.length) tipsPool = tipsPool.concat(tips.map((text) => ({ text, source })));
+          const tips = (json.guidance || []).filter(
+            (g) => g && !String(g).startsWith("No cached analysis") && String(g).length > 20
+          );
+          if (tips.length) tipsPool = tipsPool.concat(tips);
         } catch {
           /* try next window */
         }
@@ -609,7 +595,7 @@ export default function HomeTable() {
           cache: "no-store",
         });
         if (mi.ok) {
-          const body = (await mi.json()) as { tips?: string[]; generatedAt?: string | null };
+          const body = (await mi.json()) as { tips?: string[] };
           const macroTips = (body.tips || []).filter(
             (tip) => tip && String(tip).length > 15
           );
@@ -617,7 +603,6 @@ export default function HomeTable() {
             setMacroTriviaSnippet(
               macroTips[Math.floor(Math.random() * macroTips.length)]
             );
-            setMacroAsOf(asOf(body.generatedAt));
           }
         }
       } catch {
@@ -630,16 +615,12 @@ export default function HomeTable() {
         if (wb.ok) {
           const body = (await wb.json()) as {
             brief?: { didYouKnow?: string[]; monitorRules?: string[] };
-            generatedAt?: string | null;
-            updatedAt?: string | null;
           };
           const extra = [
             ...(body.brief?.didYouKnow || []),
             ...(body.brief?.monitorRules || []),
           ].filter((x) => x && String(x).length > 20);
-          const when = asOf(body.generatedAt ?? body.updatedAt);
-          const source = `weekly brief${when ? ` · ${when}` : ""}`;
-          if (extra.length) tipsPool = tipsPool.concat(extra.map((text) => ({ text, source })));
+          if (extra.length) tipsPool = tipsPool.concat(extra);
         }
       } catch {
         /* optional weekly brief */
@@ -883,6 +864,39 @@ export default function HomeTable() {
   const [onHoldPromptCopied, setOnHoldPromptCopied] = useState(false);
   const [grokCatalystCopied, setGrokCatalystCopied] = useState(false);
 
+  /** Direction anchors: BTC / ETH / XAUT — 3h path (start 1 day, load more) */
+  const DIRECTION_ANCHORS = ["BTCPHP", "ETHPHP", "XAUTPHP"] as const;
+  const [dirSym, setDirSym] = useState<(typeof DIRECTION_ANCHORS)[number]>("BTCPHP");
+  const [dirDays, setDirDays] = useState(1);
+  const [dirPoints, setDirPoints] = useState<PollPoint[]>([]);
+  const [dirDaily, setDirDaily] = useState<DailyPt[]>([]);
+  const [dirLoading, setDirLoading] = useState(false);
+  const [dirError, setDirError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      setDirLoading(true);
+      setDirError(null);
+      try {
+        const hours = dirDays * 24;
+        const [poll, daily] = await Promise.all([
+          fetchPollSeries(dirSym, false, hours),
+          fetchDailyForSma(dirSym, false),
+        ]);
+        if (cancelled) return;
+        setDirPoints(poll);
+        setDirDaily(daily);
+      } catch (e) {
+        if (!cancelled) setDirError((e as Error).message || "Failed to load 3h path");
+      } finally {
+        if (!cancelled) setDirLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [dirSym, dirDays]);
 
   const copyDirectionAgent = async () => {
     const anchors = (["BTCPHP", "ETHPHP"] as const).map((sym) => {
@@ -1160,8 +1174,7 @@ export default function HomeTable() {
                 {macroTriviaSnippet}
               </p>
               <p className="mt-1 text-[10px] text-amber-800/80">
-                From Timing · last CPI/NFP/FOMC impact{macroAsOf ? ` (as of ${macroAsOf})` : ""} · alts
-                only ·{" "}
+                From Timing · last CPI/NFP/FOMC impact · alts only ·{" "}
                 <a href="/timing" className="font-bold underline">
                   Timing →
                 </a>
@@ -1173,8 +1186,7 @@ export default function HomeTable() {
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div className="min-w-0 flex-1">
                   <span className="font-bold text-violet-800">Did you know · </span>
-                  <span className="text-violet-900/90">{didYouKnow.text}</span>
-                  <span className="ml-1.5 text-[10px] text-violet-700/80">({didYouKnow.source})</span>
+                  <span className="text-violet-900/90">{didYouKnow}</span>
                 </div>
                 <Link
                   href="/timing"
@@ -1191,16 +1203,16 @@ export default function HomeTable() {
       {/* Lifetime realized per venue (Coins.ph · Maya · GCash · GoTyme) */}
       {!loading && <HomeVenueScorecard scores={venueScores} />}
 
-      {/* Direction anchors — not trade ideas */}
+      {/* Direction anchors — BTC / ETH / XAUT only (not Monitor board) */}
       {!loading && (
         <div className="mb-6 rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
           <div className="mb-2 flex flex-wrap items-start justify-between gap-2">
             <div>
               <h3 className="text-sm font-bold text-slate-900">Market direction anchors</h3>
               <p className="text-[11px] text-slate-500 max-w-xl">
-                <span className="font-semibold">Direction agent = BTC + ETH only</span> — why the majors are moving
-                (ETF flows, regulation, AI/tech–equity bridges, protocol news). Not a buy list.
-                XAUT card is display-only context. Confirm alts on Spot.
+                <span className="font-semibold">BTC · ETH · XAUT</span> — market direction only (not trade
+                tiers). Direction agent = BTC + ETH news. XAUT = gold context. 3h path starts at{" "}
+                <span className="font-semibold">1 day</span>; use Load +1 day for more history.
               </p>
             </div>
             <button
@@ -1211,20 +1223,28 @@ export default function HomeTable() {
               {directionCopied ? "✅ Copied" : "📋 Direction agent"}
             </button>
           </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-            {(["BTCPHP", "ETHPHP", "XAUTPHP"] as const).map((sym) => {
+            {DIRECTION_ANCHORS.map((sym) => {
               const coin =
                 allCoins.find((c) => c.symbol.toUpperCase() === sym) ||
                 coins.find((c) => c.symbol.toUpperCase() === sym);
               const pct =
-                movePctBySymbol[sym] ??
-                movePctBySymbol[sym.replace(/PHP$/i, "")];
-              const up = pct != null && pct > 0;
-              const down = pct != null && pct < 0;
+                movePctBySymbol[sym] ?? movePctBySymbol[sym.replace(/PHP$/i, "")];
+              const active = dirSym === sym;
               return (
-                <div
+                <button
                   key={sym}
-                  className="rounded-lg border border-slate-100 bg-slate-50/80 px-3 py-2.5"
+                  type="button"
+                  onClick={() => {
+                    setDirSym(sym);
+                    setDirDays(1);
+                  }}
+                  className={`rounded-lg border px-3 py-2.5 text-left transition ${
+                    active
+                      ? "border-indigo-400 bg-indigo-50 ring-1 ring-indigo-200"
+                      : "border-slate-100 bg-slate-50/80 hover:border-slate-200"
+                  }`}
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-sm font-bold text-slate-900">
@@ -1233,6 +1253,7 @@ export default function HomeTable() {
                     </span>
                     <Link
                       href={`/chart?symbol=${encodeURIComponent(sym)}`}
+                      onClick={(e) => e.stopPropagation()}
                       className="text-[10px] font-bold text-indigo-700 hover:underline"
                     >
                       Spot →
@@ -1269,9 +1290,51 @@ export default function HomeTable() {
                       );
                     })()}
                   </div>
-                </div>
+                </button>
               );
             })}
+          </div>
+
+          <div className="mt-3 rounded-lg border border-slate-100 bg-slate-50/50 p-2.5">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <p className="text-[11px] font-semibold text-slate-700">
+                3h poll · {dirSym.replace(/PHP$/i, "")} · last {dirDays} day
+                {dirDays === 1 ? "" : "s"} (~{dirDays * 8} prints)
+              </p>
+              <div className="flex flex-wrap items-center gap-1">
+                {([1, 2, 3, 7] as const).map((d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    disabled={dirLoading}
+                    onClick={() => setDirDays(d)}
+                    className={`rounded-md border px-2 py-0.5 text-[10px] font-bold transition disabled:opacity-40 ${
+                      dirDays === d
+                        ? "border-indigo-500 bg-indigo-600 text-white"
+                        : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                    }`}
+                  >
+                    {d}d
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  disabled={dirLoading || dirDays >= 14}
+                  onClick={() => setDirDays((d) => Math.min(14, d + 1))}
+                  className="rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[10px] font-bold text-indigo-900 hover:bg-indigo-100 disabled:opacity-40"
+                >
+                  +1 day
+                </button>
+              </div>
+            </div>
+            {dirError && <p className="text-[11px] text-rose-600 mb-1">{dirError}</p>}
+            {dirLoading && dirPoints.length === 0 ? (
+              <p className="text-xs text-slate-500 py-6 text-center">Loading 3h path…</p>
+            ) : dirPoints.length === 0 ? (
+              <p className="text-xs text-slate-500 py-6 text-center">No 3h prints for this window.</p>
+            ) : (
+              <MoverLineChart points={dirPoints} symbol={dirSym} dailyPoints={dirDaily} />
+            )}
           </div>
         </div>
       )}

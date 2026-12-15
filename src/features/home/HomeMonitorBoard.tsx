@@ -32,8 +32,9 @@ function pctChange(atScan: number, now: number | null | undefined): number | nul
   return ((now - atScan) / atScan) * 100;
 }
 
+/** Setup tags only — BTC/ETH/XAUT live under Home → Market direction anchors. */
 const TAG_META: Record<
-  MonitorTag,
+  Exclude<MonitorTag, "direction">,
   { label: string; className: string }
 > = {
   support: {
@@ -60,20 +61,16 @@ const TAG_META: Record<
     label: "Bearish",
     className: "border-rose-400 bg-rose-100 text-rose-950",
   },
-  direction: {
-    label: "Direction",
-    className: "border-slate-400 bg-slate-200 text-slate-900",
-  },
 };
 
-/** Merge top-8 lists → unique coins with multi-tag labels (max ~24). */
+/** Merge top-8 lists → unique coins (no BTC/ETH/XAUT — those are direction anchors only). */
 function mergeMonitorHits(snap: HomeMonitorSnapshot | null): MergedHit[] {
   if (!snap) return [];
   const map = new Map<string, MergedHit>();
 
   const upsert = (
     h: MonitorHitBase,
-    tag: MonitorTag,
+    tag: Exclude<MonitorTag, "direction">,
     extra?: Partial<MergedHit>
   ) => {
     const key = h.symbol.toUpperCase();
@@ -141,12 +138,8 @@ function mergeMonitorHits(snap: HomeMonitorSnapshot | null): MergedHit[] {
   for (const h of snap.shortBias || []) {
     upsert(h, "bearish", {});
   }
-  for (const h of snap.directionAnchors || []) {
-    upsert(h, "direction", {});
-  }
 
   return [...map.values()].sort((a, b) => {
-    // Multi-tag first, then score
     if (b.tags.length !== a.tags.length) return b.tags.length - a.tags.length;
     return b.score - a.score;
   });
@@ -466,7 +459,7 @@ export default function HomeMonitorBoard({
   const [error, setError] = useState<string | null>(null);
   const [promptCopied, setPromptCopied] = useState(false);
   /** Manage-style chip filter: All or one MonitorTag (stay ×N is on the tag label, not a separate tab) */
-  const [tagFilter, setTagFilter] = useState<MonitorTag | "All">("All");
+  const [tagFilter, setTagFilter] = useState<Exclude<MonitorTag, "direction"> | "All">("All");
 
   const trackedUniverse = universe.filter(
     (c) => (c as { trackingEnabled?: boolean }).trackingEnabled !== false
@@ -549,7 +542,6 @@ export default function HomeMonitorBoard({
       (snap?.nearSma20?.length || 0) +
       (snap?.longBias?.length || 0) +
       (snap?.shortBias?.length || 0) +
-      (snap?.directionAnchors?.length || 0) +
       watchPlanCoins.length >
     0;
 
@@ -666,7 +658,7 @@ export default function HomeMonitorBoard({
           >
             All <span className="opacity-70">{tagCount("All")}</span>
           </button>
-          {(Object.keys(TAG_META) as MonitorTag[]).map((t) => {
+          {(Object.keys(TAG_META) as Exclude<MonitorTag, "direction">[]).map((t) => {
             const active = tagFilter === t;
             const count = tagCount(t);
             return (
@@ -721,7 +713,7 @@ export default function HomeMonitorBoard({
                 : `${TAG_META[tagFilter].label} · ${filtered.length} of ${merged.length}`}
             </h3>
             <p className="text-[11px] text-slate-500">
-              Deduped from support / RSI / 20 SMA / LONG / Bullish / Bearish top-8 lists. Scan → now path on each card.
+              Deduped from support / RSI / 20 SMA / LONG / Bullish / Bearish. BTC · ETH · XAUT are under Market direction anchors (not listed here).
             </p>
           </div>
           {merged.length === 0 ? (
