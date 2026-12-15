@@ -438,9 +438,9 @@ function buildEntryMonitorPrompt(
   lines.push(`4. End with a fenced markdown block the trader can paste to journal:`);
   lines.push(``);
   lines.push("```markdown");
-  lines.push(`## Entry monitor research · ${today} (Manila)`);
+  lines.push(`## Entry monitor · LONG/SHORT · ${today} (Manila)`);
   lines.push(`- **Agent:** Spot Trading Desk AI (name model)`);
-  lines.push(`- **Prompt:** Home · Entry monitor · news/events only`);
+  lines.push(`- **Prompt:** Home · Entry monitor · LONG or SHORT research`);
   lines.push(`- **Coins covered:** …`);
   lines.push(`- **Watch date:** YYYY-MM-DD · event · short detail`);
   lines.push(`- **Notes:** …`);

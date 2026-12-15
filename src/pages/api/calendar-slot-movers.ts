@@ -122,6 +122,28 @@ export default async function handler(
     targetHour = hourRaw as (typeof SLOT_HOURS)[number];
   }
 
+  const CACHE_ID =
+    targetHour == null
+      ? "calendar-slot-movers-all-v1"
+      : `calendar-slot-movers-h${targetHour}-v1`;
+  const force = String(req.query.force || "") === "1";
+
+  if (!force) {
+    try {
+      const log = await prisma.catalystLog.findUnique({ where: { promptId: CACHE_ID } });
+      if (log?.response) {
+        const cached = JSON.parse(log.response) as OkResponse & { cachedAt?: string };
+        if (cached && (Array.isArray(cached.leanUp) || Array.isArray(cached.days))) {
+          res.setHeader("Cache-Control", "private, max-age=60");
+          res.setHeader("X-Calendar-Cache", "hit");
+          return res.status(200).json(cached);
+        }
+      }
+    } catch {
+      /* recompute */
+    }
+  }
+
   const LOOKBACK_DAYS = 62;
   const cutoff = new Date(Date.now() - LOOKBACK_DAYS * 24 * 60 * 60 * 1000);
 
