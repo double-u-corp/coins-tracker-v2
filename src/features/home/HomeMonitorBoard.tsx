@@ -14,10 +14,13 @@ import type {
 import { isOlderThanLastPoll, lastCompletedManilaPollSlot, nextManilaPollSlot } from "@/lib/pollWindowCache";
 import { compareByTier, getCoinTier } from "@/lib/coinPriorityTiers";
 
+/** Tags shown on the board (excludes the BTC/ETH/XAUT "direction" anchor tag). */
+type SetupTag = Exclude<MonitorTag, "direction">;
+
 type CoinPx = { symbol: string; name?: string; currentPrice?: number | null };
 
 type MergedHit = MonitorHitBase & {
-  tags: MonitorTag[];
+  tags: SetupTag[];
   /** Extra bits for label chips */
   positionPct?: number;
   rsi?: number;
@@ -34,7 +37,7 @@ function pctChange(atScan: number, now: number | null | undefined): number | nul
 
 /** Setup tags only — BTC/ETH/XAUT live under Home → Market direction anchors. */
 const TAG_META: Record<
-  Exclude<MonitorTag, "direction">,
+  SetupTag,
   { label: string; className: string }
 > = {
   support: {
@@ -70,7 +73,7 @@ function mergeMonitorHits(snap: HomeMonitorSnapshot | null): MergedHit[] {
 
   const upsert = (
     h: MonitorHitBase,
-    tag: Exclude<MonitorTag, "direction">,
+    tag: SetupTag,
     extra?: Partial<MergedHit>
   ) => {
     const key = h.symbol.toUpperCase();
@@ -459,7 +462,7 @@ export default function HomeMonitorBoard({
   const [error, setError] = useState<string | null>(null);
   const [promptCopied, setPromptCopied] = useState(false);
   /** Manage-style chip filter: All or one MonitorTag (stay ×N is on the tag label, not a separate tab) */
-  const [tagFilter, setTagFilter] = useState<Exclude<MonitorTag, "direction"> | "All">("All");
+  const [tagFilter, setTagFilter] = useState<SetupTag | "All">("All");
 
   const trackedUniverse = universe.filter(
     (c) => (c as { trackingEnabled?: boolean }).trackingEnabled !== false
@@ -474,7 +477,7 @@ export default function HomeMonitorBoard({
 
 
   const tagCount = useCallback(
-    (t: MonitorTag | "All") => {
+    (t: SetupTag | "All") => {
       if (t === "All") return merged.length;
       return merged.filter((h) => h.tags.includes(t)).length;
     },
@@ -483,7 +486,7 @@ export default function HomeMonitorBoard({
 
   /** Highest consecutive-run count among coins carrying each tag (for chip labels). */
   const maxStayByTag = useMemo(() => {
-    const m = {} as Record<MonitorTag, number>;
+    const m = {} as Partial<Record<SetupTag, number>>;
     for (const h of merged) {
       const stay = Math.max(1, h.stayCount ?? 1);
       for (const t of h.tags) {
@@ -658,7 +661,7 @@ export default function HomeMonitorBoard({
           >
             All <span className="opacity-70">{tagCount("All")}</span>
           </button>
-          {(Object.keys(TAG_META) as Exclude<MonitorTag, "direction">[]).map((t) => {
+          {(Object.keys(TAG_META) as SetupTag[]).map((t) => {
             const active = tagFilter === t;
             const count = tagCount(t);
             return (
