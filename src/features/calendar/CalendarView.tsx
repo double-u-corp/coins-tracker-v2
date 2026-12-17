@@ -130,10 +130,6 @@ function buildPollsByDay(points: unknown[] | null): Map<string, Map<number, Poll
   return byDay;
 }
 
-const pageNavBtn =
-  "inline-flex items-center justify-center gap-1 rounded-md border px-2.5 py-1.5 text-[11px] sm:text-xs font-semibold whitespace-nowrap transition-colors shadow-sm";
-const pageNavHome =
-  "inline-flex items-center justify-center gap-1 rounded-md border border-slate-200 bg-white text-slate-700 px-2.5 py-1.5 text-[11px] sm:text-xs font-semibold whitespace-nowrap transition-colors shadow-sm hover:bg-slate-50";
 
 export default function CalendarView() {
   const {
@@ -403,47 +399,6 @@ export default function CalendarView() {
           </div>
         </div>
       )}
-
-      <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-        <Link href="/" className={pageNavHome}>
-          <span aria-hidden>←</span>
-          <span>Home</span>
-        </Link>
-        {selectedSymbol && (
-          <>
-            <button
-              type="button"
-              onClick={handleCopySummary}
-              className={`${pageNavBtn} border-violet-200 bg-violet-50 text-violet-800 hover:bg-violet-100`}
-            >
-              <span aria-hidden>📋</span>
-              <span>{copied ? "Copied!" : "Copy"}</span>
-            </button>
-            <Link
-              href={`/chart?symbol=${encodeURIComponent(selectedSymbol)}`}
-              className={`${pageNavBtn} border-blue-200 bg-blue-50 text-blue-800 hover:bg-blue-100`}
-            >
-              <span aria-hidden>📈</span>
-              <span>Spot</span>
-            </Link>
-            <Link
-              href={`/manage?symbol=${encodeURIComponent(selectedSymbol)}`}
-              className={`${pageNavBtn} border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100`}
-            >
-              <span aria-hidden>⚙️</span>
-              <span>Manage</span>
-            </Link>
-            <button
-              type="button"
-              onClick={() => setSelectedSymbol("")}
-              className={`${pageNavBtn} border-purple-200 bg-purple-50 text-purple-800 hover:bg-purple-100`}
-            >
-              <span aria-hidden>🌐</span>
-              <span>Overview</span>
-            </button>
-          </>
-        )}
-      </div>
 
       {/* Daily bias · open→close per Manila day (~2 months) */}
       <section className="rounded-2xl border border-teal-200 bg-gradient-to-br from-teal-50/90 via-white to-cyan-50/40 p-4 shadow-sm space-y-4">

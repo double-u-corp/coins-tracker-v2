@@ -8,14 +8,11 @@ import {
   hydrateHoldMaeFromDb,
   type HoldMae,
 } from "@/lib/holdMae";
-import HomeCoinWatchDates from "./HomeCoinWatchDates";
-import HomeMonitorBoard from "./HomeMonitorBoard";
-import type { DirectionAnchorHit, HomeMonitorSnapshot, MonitorTag } from "@/lib/homeMonitorScan";
 import HomeVenueScorecard, {
   buildVenueScores,
   type VenueScore,
 } from "./HomeVenueScorecard";
-import { useCallback, useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo } from "react";
 import AlertBanner from "@/components/AlertBanner";
 import { formatPhp } from "@/lib/format";
 import { buildCoinNewsResearchPrompt } from "@/lib/coinNewsResearchPrompt";
@@ -24,8 +21,6 @@ import { buildCoinAnalytics, type CoinAnalytics } from "@/features/trade/useTrad
 
 import { useHomeLogic } from "./useHomeLogic";
 import NewRecordModal from "./NewRecordModal";
-import HomeMacroWatch from "./HomeMacroWatch";
-import JournalSidebar from "@/features/chart/JournalSidebar";
 import PriceUpdateModal from "./PriceUpdateModal";
 import type { CoinSummary } from "@/validators/recordSchema";
 
@@ -851,148 +846,8 @@ export default function HomeTable() {
   const [homeAnalyticsBySym, setHomeAnalyticsBySym] = useState<Record<string, CoinAnalytics>>({});
   const [venueScores, setVenueScores] = useState<VenueScore[]>([]);
 
-  const [directionCopied, setDirectionCopied] = useState(false);
   const [onHoldPromptCopied, setOnHoldPromptCopied] = useState(false);
   const [grokCatalystCopied, setGrokCatalystCopied] = useState(false);
-
-  /** Direction anchors from monitor scan (BTC / ETH / XAUT) — live price from 3h poll coins list */
-  const DIRECTION_ANCHORS = ["BTCPHP", "ETHPHP", "XAUTPHP"] as const;
-  const [directionAnchors, setDirectionAnchors] = useState<DirectionAnchorHit[]>([]);
-
-  const onMonitorSnapshot = useCallback((snap: HomeMonitorSnapshot | null) => {
-    const list = (snap?.directionAnchors || []) as DirectionAnchorHit[];
-    // Stable BTC → ETH → XAUT order; fill missing shells from universe price only
-    const by = new Map(list.map((h) => [h.symbol.toUpperCase(), h]));
-    const ordered: DirectionAnchorHit[] = DIRECTION_ANCHORS.map((sym) => {
-      const hit = by.get(sym);
-      if (hit) return hit;
-      const coin =
-        allCoins.find((c) => c.symbol.toUpperCase() === sym) ||
-        coins.find((c) => c.symbol.toUpperCase() === sym);
-      return {
-        symbol: sym,
-        name: coin?.name || sym.replace(/PHP$/i, ""),
-        priceAtScan: coin?.currentPrice ?? 0,
-        detail: "Run monitor scan to refresh bias / plan",
-        score: 0,
-        tags: ["direction"] as MonitorTag[],
-        stayCount: 1,
-      };
-    });
-    setDirectionAnchors(ordered);
-  }, [allCoins, coins]);
-
-  const copyDirectionAgent = async () => {
-    const anchors = (["BTCPHP", "ETHPHP"] as const).map((sym) => {
-      const coin =
-        allCoins.find((c) => c.symbol.toUpperCase() === sym) ||
-        coins.find((c) => c.symbol.toUpperCase() === sym);
-      const pctNews =
-        movePctBySymbol[sym] ?? movePctBySymbol[sym.replace(/PHP$/i, "")];
-      const pctPoll =
-        coin?.priceChangePct != null && Number.isFinite(coin.priceChangePct)
-          ? coin.priceChangePct
-          : null;
-      const pct =
-        pctPoll != null ? pctPoll : pctNews != null && Number.isFinite(pctNews) ? pctNews : null;
-      return {
-        sym,
-        name: coin?.name || sym.replace(/PHP$/i, ""),
-        price: coin?.currentPrice ?? null,
-        pct,
-        dir: coin?.priceDirection ?? null,
-      };
-    });
-    const manilaNow = new Date().toLocaleString("en-US", {
-      timeZone: "Asia/Manila",
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-      hour12: false,
-    });
-    const todayManila = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Manila" });
-    const lines: string[] = [];
-    lines.push("ROLE");
-    lines.push(
-      "You are a neutral crypto-market research assistant for a Philippines PHP spot trader (buy/sell only — no shorting, leverage, or margin)."
-    );
-    lines.push("");
-    lines.push("PURPOSE");
-    lines.push(
-      "Explain **why BTC and ETH are moving (or stuck)** right now and over the next ~1–2 weeks, using **verified** news and scheduled catalysts."
-    );
-    lines.push(
-      "Focus on **market-wide** drivers that historically move the whole crypto complex — not altcoin tips."
-    );
-    lines.push(
-      "Examples of the kind of story we care about: **US equity risk** (S&P 500, Nasdaq, major indices), risk-on/off rotation between stocks and crypto, mega-cap tech moves, major tech/AI capital-markets events (IPO / public path), corporate treasury moves (Tesla-style), crypto ETF flow shocks, exchange failures, stablecoin stress, regulation/court dates, BTC/ETH upgrades, and macro prints (CPI/FOMC/NFP) that hit risk assets."
-    );
-    lines.push(
-      "Equity ↔ crypto link (use carefully): when S&P 500 / Nasdaq sell off hard, BTC/ETH often risk-off with them; when equities rally on liquidity/risk appetite, crypto *may* follow — but correlation is regime-dependent, not a rule. Note divergences (crypto weak while S&P firm, or vice versa)."
-    );
-    lines.push(
-      "Use BTC + ETH as **direction anchors only**. Do **not** recommend buying, selling, or trading BTC or ETH. Do **not** give individual altcoin buy signals."
-    );
-    lines.push("");
-    lines.push("INPUT — app snapshot (Manila)");
-    lines.push(`Timestamp: ${manilaNow}`);
-    lines.push(`Analysis date: ${todayManila}`);
-    for (const a of anchors) {
-      const dir =
-        a.dir === "up" ? "up" : a.dir === "down" ? "down" : a.pct != null && a.pct > 0 ? "up" : a.pct != null && a.pct < 0 ? "down" : "flat/unknown";
-      const pctStr = a.pct != null && Number.isFinite(a.pct) ? `${a.pct >= 0 ? "+" : ""}${a.pct.toFixed(2)}%` : "n/a";
-      const px = a.price != null && Number.isFinite(a.price) ? String(a.price) : "n/a";
-      lines.push(
-        `* ${a.name} (${a.sym}): price ${px} · direction ${dir} · change% ${pctStr} (app poll / last reading — treat as context, not proof)`
-      );
-    }
-    lines.push("");
-    lines.push("RESEARCH TASKS (live search required — no training-memory headlines)");
-    lines.push("1. **Now / last ~72h** — What verified items are moving BTC and ETH?");
-    lines.push("   Search: Bitcoin, Ethereum, BTC ETF flows, ETH ETF, major exchange, stablecoin, liquidations, SEC, Fed speakers.");
-    lines.push("   **Equities (required):** S&P 500 and Nasdaq tone last ~72h — big up/down days, futures shocks, VIX spike; whether BTC/ETH moved with or against the index.");
-    lines.push("   Also **cross-asset bridges**: AI/tech IPO or listing path, mega-cap treasury/crypto disclosures, payment rails.");
-    lines.push("2. **Negative / security (required bucket)** — Hacks, exploits, bridge drains, exchange insolvency, withdrawal halts, stablecoin depeg, major lawsuit, enforcement actions.");
-    lines.push("   Search last ~90d if still affecting risk appetite; last ~72h for active incidents. Prefer official post or two independent outlets.");
-    lines.push("   Include these even if price already reacted — they explain risk-off tape and why alts may lag.");
-    lines.push("3. **Next ~14–30 days** — Dated catalysts that could shake BTC/ETH (and thus alts):");
-    lines.push("   FOMC / CPI / NFP / PCE if confirmed; ETF or court deadlines; known BTC/ETH network upgrades; major conference keynotes only if date is confirmed.");
-    lines.push("4. **Narrative quality** — For each item: confirmed vs rumor; already-in-price vs still unfolding; risk-on / risk-off / mixed for crypto beta.");
-    lines.push("5. If nothing solid after search → **none verified** for that bucket. Never invent dates, hacks, or IPO timelines.");
-    lines.push("");
-    lines.push("RULES");
-    lines.push("- Neutral. Do not lean bullish. Weak/unclear evidence → MIXED or RISK-OFF posture for *alt exposure*, not a short recommendation.");
-    lines.push("- Spot only: never recommend shorting or leverage.");
-    lines.push("- Prefer primary sources and dated outlets; include links when available.");
-    lines.push("- Do not invent news. Unverified → omit or label Unconfirmed and keep it out of the main table.");
-    lines.push("- Do not treat XAUT/gold as required; ignore gold unless it clearly drives the BTC/ETH tape in the same window.");
-    lines.push("");
-    lines.push("OUTPUT");
-    lines.push("1. **Verdict for alt risk backdrop:** RISK-ON / MIXED / RISK-OFF");
-    lines.push("   Confidence: Low / Medium / High · Data quality: Good / Partial / Poor");
-    lines.push("2. **Why BTC / ETH are moving (max 5 bullets)** — fact + source · date · risk-on/off/mixed");
-    lines.push("2a. **Equities check** — 1–2 lines on S&P 500/Nasdaq vs BTC/ETH (aligned, diverging, or unclear) with source");
-    lines.push("2b. **Security / negative** — bullet list or **none verified** after search (hacks, exploits, exchange/stablecoin stress, enforcement)");
-    lines.push("3. **Forward calendar (max 6 lines)** — only confirmed dates:");
-    lines.push("   `- **Watch date:** YYYY-MM-DD · event|integration|listing|unlock|hardfork · BTC or ETH short detail`");
-    lines.push("   (Use this exact Watch date line shape so traders can paste into Coin watch dates if useful.)");
-    lines.push("4. **Implication for PHP spot alts (one line only):** WAIT / SELECTIVE / RISK-ON (not a buy signal) / DEFENSIVE");
-    lines.push("5. **Recheck by:** YYYY-MM-DD (Manila)");
-    lines.push("6. Optional fenced markdown journal block with Agent, Verdict, Watch date lines, Notes — no price targets.");
-    lines.push("");
-    lines.push("STYLE: Concise, evidence-led, no hype, no BTC/ETH buy advice, no altcoin picks.");
-
-    try {
-      await navigator.clipboard.writeText(lines.join("\n"));
-      setDirectionCopied(true);
-      setTimeout(() => setDirectionCopied(false), 2000);
-    } catch {
-      /* ignore */
-    }
-  };
-
 
   // Price % from coin summary (cron polls) — no /api/news fetch
   useEffect(() => {
@@ -1186,169 +1041,6 @@ export default function HomeTable() {
 
       {/* Lifetime realized per venue (Coins.ph · Maya · GCash · GoTyme) */}
       {!loading && <HomeVenueScorecard scores={venueScores} />}
-
-      {/* Direction anchors — BTC / ETH / XAUT from monitor scan + live 3h price */}
-      {!loading && (
-        <div className="mb-6 rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
-          <div className="mb-2 flex flex-wrap items-start justify-between gap-2">
-            <div>
-              <h3 className="text-sm font-bold text-slate-900">Market direction anchors</h3>
-              <p className="text-[11px] text-slate-500 max-w-xl">
-                <span className="font-semibold">BTC · ETH · XAUT</span> — updated when you run{" "}
-                <span className="font-semibold">Monitor scan</span>. Tags / bias / entry plan from that
-                scan; <span className="font-semibold">Now</span> price follows the latest 3h poll.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => void copyDirectionAgent()}
-              className="rounded-md border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-bold text-indigo-900 hover:bg-indigo-100"
-            >
-              {directionCopied ? "✅ Copied" : "📋 Direction agent"}
-            </button>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            {(directionAnchors.length
-              ? directionAnchors
-              : DIRECTION_ANCHORS.map((sym) => {
-                  const coin =
-                    allCoins.find((c) => c.symbol.toUpperCase() === sym) ||
-                    coins.find((c) => c.symbol.toUpperCase() === sym);
-                  return {
-                    symbol: sym,
-                    name: coin?.name || sym.replace(/PHP$/i, ""),
-                    priceAtScan: coin?.currentPrice ?? 0,
-                    detail: "Run monitor scan to refresh bias / plan",
-                    score: 0,
-                    tags: ["direction"] as MonitorTag[],
-                    stayCount: 1,
-                  } as DirectionAnchorHit;
-                })
-            ).map((hit) => {
-              const sym = hit.symbol.toUpperCase();
-              const coin =
-                allCoins.find((c) => c.symbol.toUpperCase() === sym) ||
-                coins.find((c) => c.symbol.toUpperCase() === sym);
-              const now =
-                coin?.currentPrice != null && coin.currentPrice > 0
-                  ? coin.currentPrice
-                  : null;
-              const scan = hit.priceAtScan > 0 ? hit.priceAtScan : now ?? 0;
-              const ch =
-                now != null && scan > 0 ? ((now - scan) / scan) * 100 : null;
-              const stay = Math.max(1, hit.stayCount ?? 1);
-              const plan = hit.tradePlan;
-              const tagMeta: Record<string, { label: string; className: string }> = {
-                support: { label: "30d support", className: "border-sky-200 bg-sky-50 text-sky-900" },
-                rsi: { label: "RSI oversold", className: "border-violet-200 bg-violet-50 text-violet-900" },
-                sma20: { label: "Near 20 SMA", className: "border-amber-200 bg-amber-50 text-amber-900" },
-                long: { label: "LONG", className: "border-emerald-200 bg-emerald-50 text-emerald-900" },
-                bullish: { label: "Bullish", className: "border-teal-200 bg-teal-50 text-teal-900" },
-                bearish: { label: "Bearish", className: "border-rose-200 bg-rose-50 text-rose-900" },
-                direction: { label: "Direction", className: "border-slate-200 bg-slate-50 text-slate-700" },
-              };
-              return (
-                <div
-                  key={sym}
-                  className="rounded-xl border border-slate-200 bg-slate-50/40 p-3 shadow-sm"
-                >
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="text-sm font-bold text-slate-900 truncate">
-                        {hit.name}{" "}
-                        <span className="font-mono text-[10px] font-semibold text-slate-500">
-                          {sym}
-                        </span>
-                      </div>
-                      <div className="mt-1 flex flex-wrap gap-1">
-                        {(hit.tags || ["direction"])
-                          .filter((tg) => tg !== "direction")
-                          .map((tg) => {
-                            const meta = tagMeta[tg] || {
-                              label: tg,
-                              className: "border-slate-200 bg-white text-slate-700",
-                            };
-                            const label = stay >= 2 ? `${meta.label} · ${stay}×` : meta.label;
-                            return (
-                              <span
-                                key={tg}
-                                className={`rounded border px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-wide ${meta.className}`}
-                              >
-                                {label}
-                              </span>
-                            );
-                          })}
-                        {!(hit.tags || []).filter((tg) => tg !== "direction").length && (
-                          <span className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[9px] font-bold text-slate-500">
-                            Run scan
-                          </span>
-                        )}
-                      </div>
-                      <p className="mt-1 text-[11px] text-slate-600 leading-snug">{hit.detail}</p>
-                    </div>
-                    <Link
-                      href={`/chart?symbol=${encodeURIComponent(sym)}`}
-                      className="shrink-0 rounded-md bg-indigo-600 px-2 py-0.5 text-[11px] font-bold text-white hover:bg-indigo-700"
-                    >
-                      Spot →
-                    </Link>
-                  </div>
-
-                  <div className="mt-2 flex flex-wrap items-end justify-between gap-2 border-t border-slate-100 pt-2">
-                    <div className="font-mono text-[11px] text-slate-600">
-                      <span className="font-semibold text-slate-500">
-                        {stay > 1 ? "First scan" : "Scan"}
-                      </span>{" "}
-                      {scan > 0 ? formatPhp(scan) : "—"}
-                      <span className="text-slate-400">→</span>
-                      <span className="font-semibold text-slate-800">Now </span>
-                      {now != null ? formatPhp(now) : "—"}
-                    </div>
-                    {ch != null && Number.isFinite(ch) && (
-                      <span
-                        className={`text-xs font-extrabold tabular-nums ${
-                          ch > 0 ? "text-emerald-700" : ch < 0 ? "text-rose-700" : "text-slate-500"
-                        }`}
-                      >
-                        {ch > 0 ? "▲" : ch < 0 ? "▼" : ""} {ch >= 0 ? "+" : ""}
-                        {ch.toFixed(2)}%
-                      </span>
-                    )}
-                  </div>
-
-                  {plan && (
-                    <div
-                      className={`mt-2 rounded-md border px-2 py-1.5 text-[10px] ${
-                        plan.side === "short"
-                          ? "border-rose-200 bg-rose-50/80 text-rose-950"
-                          : "border-emerald-200 bg-emerald-50/80 text-emerald-950"
-                      }`}
-                    >
-                      <span className="font-extrabold uppercase">
-                        {plan.side === "short" ? "SHORT plan" : "LONG plan"}
-                      </span>
-                      <span className="mx-1 text-slate-400">·</span>
-                      Entry ~{formatPhp(plan.entry)}
-                      <span className="mx-1 text-slate-400">·</span>
-                      Stop ~{formatPhp(plan.stop)}
-                      {plan.target != null && (
-                        <>
-                          <span className="mx-1 text-slate-400">·</span>
-                          Target ~{formatPhp(plan.target)}
-                        </>
-                      )}
-                      {plan.note && (
-                        <div className="mt-0.5 text-[10px] opacity-90">{plan.note}</div>
-                      )}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
 
       {/* Line charts: always show 1–3 shells (empty state if no coins) */}
       {!loading && (
@@ -1867,7 +1559,7 @@ export default function HomeTable() {
       ) : (
         <>
           <p className="mb-3 text-xs text-gray-500">
-            Open Spot on a card for chart and technicals. Direction anchors above are not buy targets.
+            Open Spot on a card for chart and technicals.
           </p>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {coins.map((coin) => (
@@ -1877,85 +1569,19 @@ export default function HomeTable() {
         </>
       )}
 
-      {/* 2a) Coin watch dates from journals */}
-      <HomeMonitorBoard
-        universe={(allCoins || []).filter(
-          (c) => (c as { trackingEnabled?: boolean }).trackingEnabled !== false
-        )}
-        watchPlanCoins={watchPlanForPrompt}
-        onSnapshot={onMonitorSnapshot}
-      />
-
-          <HomeCoinWatchDates journalEntries={journalEntries} allCoins={allCoins} />
-
-      {/* 2b) Macro watch */}
-      <HomeMacroWatch />
-
-      {/* 3) General journal + Grok lead-dev catalyst prompt */}
-      <div className="mt-8 rounded-lg border border-gray-200 bg-white p-5 shadow-sm">
-        <div className="mb-4 flex flex-wrap items-start justify-between gap-3 border-b border-gray-100 pb-3">
-          <div className="min-w-0 flex-1">
-            <h3 className="text-base font-semibold text-gray-900">
-              🌍 General Market Journal &amp; Notes
-            </h3>
-            <p className="text-xs text-gray-500 mt-0.5">
-              Track macro updates, news, and notes not tied to a specific coin.
-            </p>
-          </div>
-        </div>
-
-        <div className="mb-4 rounded-lg border border-violet-200 bg-violet-50/80 px-3 py-3">
-          <div className="flex flex-wrap items-start justify-between gap-2">
-            <div className="min-w-0 flex-1">
-              <p className="text-sm font-bold text-violet-950">
-                Grok · nearest catalysts (lead developer)
-              </p>
-              <p className="mt-0.5 text-[11px] leading-snug text-violet-900/80">
-                Paste into <strong>this Grok chat</strong> only — not Google / other models.
-                Asks for dated unlocks, hardforks, votes next ~30d across tracked coins, with
-                journal-ready <code className="text-[10px]">Watch date</code> lines.
-              </p>
-            </div>
-            <button
-              type="button"
-              className="shrink-0 rounded-md border border-violet-300 bg-white px-3 py-1.5 text-[11px] font-bold text-violet-900 shadow-sm hover:bg-violet-100 disabled:opacity-50"
-              disabled={grokCatalystCopied}
-              onClick={async () => {
-                const tracked = (allCoins || []).filter(
-                  (c) => (c as { trackingEnabled?: boolean }).trackingEnabled !== false
-                );
-                const text = buildGrokNearestCatalystPrompt(
-                  tracked.map((c) => ({ symbol: c.symbol, name: c.name }))
-                );
-                try {
-                  await navigator.clipboard.writeText(text);
-                  setGrokCatalystCopied(true);
-                  window.setTimeout(() => setGrokCatalystCopied(false), 2500);
-                } catch {
-                  /* ignore */
-                }
-              }}
-            >
-              {grokCatalystCopied ? "✅ Copied" : "📋 Copy Grok catalyst prompt"}
-            </button>
-          </div>
-        </div>
-
-        <JournalSidebar
-          entries={(journalEntries || []).filter(
-            (e) =>
-              !e.symbol &&
-              !/^LONG-SCAN\b/i.test((e.title || "").trim()) &&
-              !(e.title || "").trim().startsWith("[LONG-SCAN]")
-          )}
-          loading={journalLoading}
-          error={journalError}
-          defaultSymbol=""
-          authenticated={authenticated}
-          onAdd={addJournalEntry}
-          onDelete={deleteJournalEntry}
-          onUpdate={updateJournalEntry}
-        />
+      <div className="mt-6 flex flex-wrap gap-2">
+        <Link
+          href="/monitor"
+          className="rounded-md border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-[12px] font-bold text-indigo-900 hover:bg-indigo-100"
+        >
+          Monitor board →
+        </Link>
+        <Link
+          href="/research"
+          className="rounded-md border border-slate-200 bg-white px-3 py-1.5 text-[12px] font-bold text-slate-800 hover:bg-slate-50"
+        >
+          Research (watch dates · macro · journal) →
+        </Link>
       </div>
     </div>
   );

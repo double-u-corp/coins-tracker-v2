@@ -696,7 +696,7 @@ export async function runHomeMonitorScan(): Promise<HomeMonitorSnapshot> {
     scannedAtManila: manilaLabel(now),
     coinCount: active.length,
     // Preserve first priceAtScan + bump stayCount when coin was on last board
-    nearSupport: applyStreak(near.slice(0, 8), prevMap),
+    nearSupport: applyStreak(near, prevMap), // all near-support hits (not top-8 only)
     fastPump: [] /* deprecated: weekly Timing soft/hot windows */,
     rsiOversold: applyStreak(rsiHits.slice(0, 8), prevMap),
     nearSma20: applyStreak(smaHits.slice(0, 8), prevMap),

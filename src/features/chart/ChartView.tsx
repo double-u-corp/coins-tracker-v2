@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
 import dynamic from "next/dynamic";
-import Link from "next/link";
 import Dropdown from "@/components/Dropdown";
 import AlertBanner from "@/components/AlertBanner";
 import JournalSidebar from "./JournalSidebar";
@@ -20,10 +19,6 @@ const PriceLineChart = dynamic(() => import("./PriceLineChart"), {
   ),
 });
 
-const pageNavBtn =
-  "inline-flex items-center justify-center gap-1 rounded-md border px-2.5 py-1.5 text-[11px] sm:text-xs font-semibold whitespace-nowrap transition-colors shadow-sm";
-const pageNavHome =
-  "inline-flex items-center justify-center gap-1 rounded-md border border-slate-200 bg-white text-slate-700 px-2.5 py-1.5 text-[11px] sm:text-xs font-semibold whitespace-nowrap transition-colors shadow-sm hover:bg-slate-50";
 
 const RANGE_OPTIONS: { label: string; value: ChartRange }[] = [
   { label: "1M", value: "1m" },
@@ -919,32 +914,6 @@ export default function ChartView() {
           </div>
         </div>
       )}
-
-      <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-        <Link href="/" className={pageNavHome}>
-          <span aria-hidden>←</span>
-          <span>Home</span>
-        </Link>
-        {symbol && (
-          <>
-            <Link
-              href={`/calendar?symbol=${encodeURIComponent(symbol)}`}
-              className={`${pageNavBtn} border-purple-200 bg-purple-50 text-purple-800 hover:bg-purple-100`}
-            >
-              <span aria-hidden>📅</span>
-              <span>Calendar</span>
-            </Link>
-            <Link
-              href={`/manage?symbol=${encodeURIComponent(symbol)}`}
-              className={`${pageNavBtn} border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100`}
-            >
-              <span aria-hidden>⚙️</span>
-              <span>Manage</span>
-            </Link>
-          </>
-        )}
-      </div>
-
 
       {/* Watchlist Scan hidden — use LONG scan page */}
 
