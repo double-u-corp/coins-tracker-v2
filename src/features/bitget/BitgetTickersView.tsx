@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import CardSignal, { type SignalResult } from "./bitgetCardSignal";
+import CardSignal, { sideOf, withStreak, type SignalResult } from "./bitgetCardSignal";
 
 const STORAGE_KEY = "bitget-tickers-v1";
 const MONITOR_KEY = "bitget-monitor-v1";
@@ -85,6 +85,7 @@ export default function BitgetTickersView() {
   const [pctMode, setPctMode] = useState<"since_check" | "24h" | "monitor">("since_check");
   const [monitored, setMonitored] = useState<string[]>([]);
   const [signals, setSignals] = useState<Record<string, SignalResult>>({});
+  const [sideFilter, setSideFilter] = useState("all");
   const [scanStatus, setScanStatus] = useState("");
   const [auto, setAuto] = useState(false);
   const busy = useRef(false);
@@ -138,13 +139,19 @@ export default function BitgetTickersView() {
 
       // One coin at a time to stay gentle on rate and time limits
       const next: Record<string, SignalResult> = {};
+      let before: Record<string, SignalResult> = {};
+      try {
+        before = JSON.parse(localStorage.getItem(SIGNAL_KEY) || "{}");
+      } catch {
+        /* ignore bad storage */
+      }
       for (const [i, c] of nextRows.entries()) {
         if (!c.available) continue;
         setScanStatus(`Scanning signals ${i + 1} of ${nextRows.length}`);
         try {
           const r = await fetch(`/api/bitget-signals?symbol=${c.bitgetSymbol}`);
           const j = await r.json();
-          next[c.symbol] = r.ok ? j : { error: j.error };
+          next[c.symbol] = r.ok ? withStreak(j, before[c.symbol]) : { error: j.error };
         } catch (e) {
           next[c.symbol] = { error: (e as Error).message };
         }
@@ -194,6 +201,7 @@ export default function BitgetTickersView() {
   const clearFilters = () => {
     setPctFilter("all");
     setCoinFilter("all");
+    setSideFilter("all");
     setPctMode("since_check");
   };
 
@@ -235,6 +243,7 @@ export default function BitgetTickersView() {
       list = list.filter((r) => r.symbol.toUpperCase() === coinFilter);
     }
     if (pctMode === "monitor") list = list.filter((r) => monitored.includes(r.symbol));
+    if (sideFilter !== "all") list = list.filter((r) => sideOf(signals[r.symbol]) === sideFilter);
     list = list.filter((r) => {
       const p = r.displayPct;
       if (pctFilter === "all" || pctFilter === "sort_desc") return true;
@@ -258,7 +267,7 @@ export default function BitgetTickersView() {
       if (bp == null) return -1;
       return pctFilter === "sort_desc" ? bp - ap : Math.abs(bp) - Math.abs(ap);
     });
-  }, [enriched, coinFilter, pctFilter, pctMode, monitored]);
+  }, [enriched, coinFilter, pctFilter, pctMode, monitored, sideFilter, signals]);
 
   const summary = useMemo(() => {
     const usable = enriched.filter((r) => r.available && r.displayPct != null);
@@ -413,6 +422,16 @@ export default function BitgetTickersView() {
             ))}
           </select>
         </label>
+        <label className="text-xs text-slate-600">
+          Signal{" "}
+          <select value={sideFilter} onChange={(e) => setSideFilter(e.target.value)} className="rounded-md border border-slate-300 px-2 py-1 text-xs">
+            <option value="all">All</option>
+            <option value="LONG">LONG</option>
+            <option value="SHORT">SHORT</option>
+            <option value="MONITOR">MONITOR (near)</option>
+            <option value="WAIT">WAIT</option>
+          </select>
+        </label>
         <button type="button" onClick={clearFilters} className="rounded-md border border-slate-300 px-2 py-1 text-xs font-bold text-slate-700">
           Clear filters
         </button>
@@ -507,7 +526,7 @@ export default function BitgetTickersView() {
                   </span>
                 </div>
 
-                <CardSignal s={signals[r.symbol]} />
+                <CardSignal s={signals[r.symbol]} price={r.lastPrice} />
                 <button
                   type="button"
                   aria-pressed={monitored.includes(r.symbol)}
