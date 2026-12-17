@@ -29,13 +29,13 @@ export default function PositionCalculator({ name, price, signal, label, onClose
   const field = (text: string, value: string, set: (v: string) => void) => (
     <label className="flex items-center justify-between gap-2">
       {text}
-      <input type="number" min="0" inputMode="decimal" value={value} onChange={(ev) => { set(ev.target.value); setRes(null); }} className="w-32 rounded-md border border-slate-300 px-2 py-1" />
+      <input type="number" min="0" inputMode="decimal" value={value} onChange={(ev) => { set(ev.target.value); setRes(null); }} className="w-28 rounded-md border border-slate-300 px-2 py-1" />
     </label>
   );
   const slPastLiq = res && (side === "LONG" ? res.sl <= res.liq : res.sl >= res.liq);
 
   return (
-    <aside aria-label="Position size calculator" className="fixed bottom-3 right-3 z-50 flex max-h-[80vh] w-72 flex-col gap-2 overflow-y-auto rounded-xl border-2 border-indigo-400 bg-white p-3 text-xs text-slate-800 shadow-xl">
+    <aside aria-label="Position size calculator" className="mt-2 flex w-full flex-col gap-2 rounded-md border border-indigo-300 bg-white p-2 text-xs text-slate-800">
       <div className="flex justify-between">
         <b className="text-sm">{name} size</b>
         <button type="button" onClick={onClose} className="font-bold text-slate-500">Close</button>

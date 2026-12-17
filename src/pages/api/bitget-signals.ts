@@ -39,7 +39,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   try {
     const tf = {} as Record<Timeframe, Analysis | null>;
     for (const t of TIMEFRAMES) tf[t] = analyze(await getCandles(symbol, t));
-    return res.status(200).json({ symbol, timeframes: tf, ...decide(tf), updatedAt: new Date().toISOString() });
+    return res.status(200).json({ symbol, timeframes: tf, ...decide(tf), m15: decide(tf, "15m", ["1H", "4H"]), h4: decide(tf, "4H", ["1D"]), updatedAt: new Date().toISOString() });
   } catch (e) {
     console.error("bitget-signals", symbol, (e as Error).message);
     return res.status(502).json({ error: (e as Error).message });

@@ -133,6 +133,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
         lowPrice24h: low24h != null && Number.isFinite(low24h) ? low24h : null,
         price24hPcnt: pct24h != null && Number.isFinite(pct24h) ? pct24h : null,
         volume24h: t?.volume24h != null ? Number(t.volume24h) : null,
+        turnover24h: t?.turnover24h != null ? Number(t.turnover24h) : null, // USDT traded
         available: lastPrice != null && Number.isFinite(lastPrice),
       };
     });

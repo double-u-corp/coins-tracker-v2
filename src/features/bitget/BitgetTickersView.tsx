@@ -3,8 +3,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import PositionCalculator from "./PositionCalculator";
 import CardSignal, { ArchiveList, labelOf, toArchive, withStreak, type Archived, type SignalResult } from "./bitgetCardSignal";
 
-
-
 const STORAGE_KEY = "bitget-tickers-v1";
 const MONITOR_KEY = "bitget-monitor-v1";
 const SIGNAL_KEY = "bitget-signals-v1";
@@ -20,6 +18,7 @@ type TickerRow = {
   lowPrice24h: number | null;
   price24hPcnt: number | null;
   volume24h: number | null;
+  turnover24h?: number | null;
   available: boolean;
 };
 
@@ -40,7 +39,8 @@ type PctFilter =
   | "up1"
   | "down1"
   | "flat"
-  | "sort_desc";
+  | "sort_desc"
+  | "rank";
 
 function formatUsd(n: number | null | undefined): string {
   if (n == null || !Number.isFinite(n)) return "—";
@@ -87,7 +87,7 @@ export default function BitgetTickersView() {
   const [pctFilter, setPctFilter] = useState<PctFilter>("all");
   const [coinFilter, setCoinFilter] = useState<string>("all");
   /** Prefer “since last check” when we have prev; else 24h */
-  const [pctMode, setPctMode] = useState<"since_check" | "24h" | "monitor">("since_check");
+  const [pctMode, setPctMode] = useState<"since_check" | "24h" | "15m" | "1H" | "4H">("since_check");
   const [monitored, setMonitored] = useState<string[]>([]);
   const [signals, setSignals] = useState<Record<string, SignalResult>>({});
   const [sideFilter, setSideFilter] = useState("all");
@@ -116,7 +116,8 @@ export default function BitgetTickersView() {
   useEffect(() => {
     try {
       setArchive(JSON.parse(localStorage.getItem(ARCHIVE_KEY) || "{}"));
-      setMonitored(JSON.parse(localStorage.getItem(MONITOR_KEY) || "[]"));
+      // Entries saved before per-timeframe monitoring count as 1H
+      setMonitored((JSON.parse(localStorage.getItem(MONITOR_KEY) || "[]") as string[]).map((x) => (x.includes(":") ? x : `${x}:1H`)));
       setSignals(JSON.parse(localStorage.getItem(SIGNAL_KEY) || "{}"));
     } catch {
       /* ignore bad storage */
@@ -180,8 +181,8 @@ export default function BitgetTickersView() {
           const last = before[c.symbol]?.prev ?? before[c.symbol];
           next[c.symbol] = withStreak(j, last);
           const old = toArchive(last, next[c.symbol]);
-          // newest first, 5 per coin
-          if (old) saveArchive(c.symbol, (items) => [old, ...items.filter((x) => x.id !== old.id)].slice(0, 5));
+          // keep only the latest per coin
+          if (old) saveArchive(c.symbol, () => [old]);
         } catch (e) {
           next[c.symbol] = { error: (e as Error).message, prev: before[c.symbol]?.prev ?? before[c.symbol] };
         }
@@ -224,6 +225,9 @@ export default function BitgetTickersView() {
       /* quota / private mode */
     }
   };
+
+  // Keys look like "BTCPHP:15m"
+  const monitoredCount = (tf: string) => rows.filter((r) => monitored.includes(`${r.symbol}:${tf}`)).length;
 
   const clearFilters = () => {
     setPctFilter("all");
@@ -269,12 +273,12 @@ export default function BitgetTickersView() {
     if (coinFilter !== "all") {
       list = list.filter((r) => r.symbol.toUpperCase() === coinFilter);
     }
-    if (pctMode === "monitor") list = list.filter((r) => monitored.includes(r.symbol));
+    if (pctMode !== "since_check" && pctMode !== "24h") list = list.filter((r) => monitored.includes(`${r.symbol}:${pctMode}`));
     if (sideFilter === "ARCHIVED") list = list.filter((r) => archive[r.symbol]?.length);
     else if (sideFilter !== "all") list = list.filter((r) => labelOf(signals[r.symbol]) === sideFilter);
     list = list.filter((r) => {
       const p = r.displayPct;
-      if (pctFilter === "all" || pctFilter === "sort_desc") return true;
+      if (pctFilter === "all" || pctFilter === "sort_desc" || pctFilter === "rank") return true;
       if (p == null) return false;
       if (pctFilter === "flat") return p === 0;
       if (pctFilter === "up") return p > 0;
@@ -344,20 +348,34 @@ export default function BitgetTickersView() {
       ? rows.length
       : rows.filter((r) => (v === "ARCHIVED" ? archive[r.symbol]?.length : labelOf(signals[r.symbol]) === v)).length;
 
-  // Labels can only change after a 1H candle closes; use the oldest scanned coin
-  const scanned = rows.flatMap((r) => signals[r.symbol]?.timeframes?.["1H"]?.candleTs ?? []);
-  const nextAt = scanned.length ? Math.min(...scanned) + 2 * 36e5 : null;
+  // 15m labels can change first; use the oldest scanned coin
+  const scanned = rows.flatMap((r) => signals[r.symbol]?.timeframes?.["15m"]?.candleTs ?? []);
+  const nextAt = scanned.length ? Math.min(...scanned) + 2 * 9e5 : null;
   const nextScan =
     nextAt == null
       ? "Scan to get labels"
       : now >= nextAt
-        ? "New 1H candle: scan now to revalidate"
+        ? "New 15m candle: scan now to revalidate"
         : `Scan again after ${new Date(nextAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} (${Math.ceil((nextAt - now) / 60_000)} min)`;
+
+  // Average hourly range as % of price; the 5 widest are highlighted
+  function swing(symbol: string) {
+    const h = signals[symbol]?.timeframes?.["1H"];
+    return h?.atr && h.close ? (h.atr / h.close) * 100 : 0;
+  }
+  // Overall rank from Bitget data: 60% hourly swing, 40% 24h traded value
+  const eligible = rows.filter((r) => swing(r.symbol) > 0);
+  const order = (value: (r: (typeof eligible)[number]) => number) =>
+    [...eligible].sort((a, b) => value(b) - value(a)).map((r) => r.symbol);
+  const bySwing = order((r) => swing(r.symbol));
+  const byValue = order((r) => r.turnover24h ?? 0);
+  const points = (x: string) => 0.6 * bySwing.indexOf(x) + 0.4 * byValue.indexOf(x);
+  const ranked = [...bySwing].sort((a, b) => points(a) - points(b));
 
   return (
     <div className="flex flex-col gap-4">
       <p className="rounded-md border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">
-        Signals are based on completed candles, not the live price. Scanning again updates prices, but the label and score usually stay the same until the next 1H candle closes. 2x or 3x means the same label for that many hourly candles in a row.
+        Signals are based on completed candles, not the live price. The 15m, 1H and 4H labels can change only when their own or a related candle closes. Filters, 2x counts and the archive follow the 1H label.
       </p>
       {!loading && rows.length > 0 && (failed.length > 0 || missing.length > 0) && (
         <div role="alert" className="rounded-md border border-rose-300 bg-rose-50 p-3 text-xs text-rose-900">
@@ -436,12 +454,14 @@ export default function BitgetTickersView() {
           % mode
           <select
             value={pctMode}
-            onChange={(e) => setPctMode(e.target.value as "since_check" | "24h" | "monitor")}
+            onChange={(e) => setPctMode(e.target.value as "since_check" | "24h" | "15m" | "1H" | "4H")}
             className="ml-1.5 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-semibold text-slate-900"
           >
             <option value="since_check">Since last check</option>
             <option value="24h">Bitget 24h</option>
-            <option value="monitor">Monitored ({monitored.length})</option>
+            <option value="15m">15m monitor ({monitoredCount("15m")})</option>
+            <option value="1H">1H monitor ({monitoredCount("1H")})</option>
+            <option value="4H">4H monitor ({monitoredCount("4H")})</option>
           </select>
         </label>
         <label className="text-[11px] font-bold text-slate-600">
@@ -452,6 +472,7 @@ export default function BitgetTickersView() {
             className="ml-1.5 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-semibold text-slate-900"
           >
             <option value="all">All</option>
+            <option value="rank">Best to trade (rank)</option>
             <option value="sort_desc">Biggest to smallest</option>
             <option value="up">Up only</option>
             <option value="down">Down only</option>
@@ -506,7 +527,7 @@ export default function BitgetTickersView() {
         </p>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-          {filtered.map((r) => {
+          {(pctFilter === "rank" ? [...filtered].sort((a, b) => ((ranked.indexOf(a.symbol) + 1) || 999) - ((ranked.indexOf(b.symbol) + 1) || 999)) : filtered).map((r) => {
             const pct = r.displayPct;
             const up = pct != null && pct > 0;
             const down = pct != null && pct < 0;
@@ -528,8 +549,13 @@ export default function BitgetTickersView() {
                 onClick={(ev) => {
                   if (!(ev.target as HTMLElement).closest("button,summary,details,input,a")) setPicked(r.symbol);
                 }}
-                className={`rounded-xl border-2 p-3 shadow-sm ${borderCls}`}
+                className={`rounded-xl border p-3 shadow-sm ${ranked.indexOf(r.symbol) >= 0 && ranked.indexOf(r.symbol) < 5 ? `${borderCls.replace(/\bborder-\S+/g, "")} border-purple-500` : borderCls}`}
               >
+                {ranked.includes(r.symbol) && (
+                  <p className={`mb-2 rounded px-2 py-0.5 text-[10px] font-extrabold ${ranked.indexOf(r.symbol) < 5 ? "bg-purple-100 text-purple-800" : "bg-slate-100 text-slate-700"}`}>
+                    RANK #{ranked.indexOf(r.symbol) + 1}: swing {swing(r.symbol).toFixed(2)}%/h, 24h ${((r.turnover24h ?? 0) / 1e6).toFixed(1)}M
+                  </p>
+                )}
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
                     <div className="text-sm font-extrabold text-slate-900 truncate">
@@ -587,33 +613,23 @@ export default function BitgetTickersView() {
                   </span>
                 </div>
 
-                <button type="button" onClick={() => setPicked(r.symbol)} className="mt-2 w-full rounded-md bg-slate-800 py-1 text-[11px] font-bold text-white">
-                  Calculate size
-                </button>
-                <CardSignal s={signals[r.symbol]} price={r.lastPrice} loading={scanning === r.symbol} />
+                <CardSignal s={signals[r.symbol]} price={r.lastPrice} loading={scanning === r.symbol}
+                  marked={["15m", "1H", "4H"].filter((t) => monitored.includes(`${r.symbol}:${t}`))}
+                  onToggle={(t) => toggleMonitor(`${r.symbol}:${t}`)}
+                />
+                <div className="mt-2 grid gap-2">
+                  <button type="button" aria-expanded={picked === r.symbol} onClick={() => setPicked(picked === r.symbol ? null : r.symbol)} className="rounded-md bg-slate-800 py-1 text-[11px] font-bold text-white">
+                    Calculate size
+                  </button>
+                </div>
+                {picked === r.symbol && (
+                  <PositionCalculator name={r.name} price={r.lastPrice} signal={signals[r.symbol]} label={labelOf(signals[r.symbol])} onClose={() => setPicked(null)} />
+                )}
                 <ArchiveList items={archive[r.symbol]} onDelete={(id) => saveArchive(r.symbol, (items) => items.filter((x) => x.id !== id))} />
-                <button
-                  type="button"
-                  aria-pressed={monitored.includes(r.symbol)}
-                  onClick={() => toggleMonitor(r.symbol)}
-                  className="mt-2 w-full rounded-md border border-indigo-300 bg-white py-1 text-[11px] font-bold text-indigo-700"
-                >
-                  {monitored.includes(r.symbol) ? "★ Monitoring (remove)" : "☆ Monitor"}
-                </button>
               </div>
             );
           })}
         </div>
-      )}
-      {picked && (
-        <PositionCalculator
-          key={picked}
-          name={rows.find((r) => r.symbol === picked)?.name ?? picked}
-          price={rows.find((r) => r.symbol === picked)?.lastPrice ?? null}
-          signal={signals[picked]}
-          label={labelOf(signals[picked])}
-          onClose={() => setPicked(null)}
-        />
       )}
     </div>
   );

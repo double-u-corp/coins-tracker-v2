@@ -11,6 +11,8 @@ export type SignalResult = {
   updatedAt?: string;
   streak?: number;
   streakTs?: number;
+  m15?: Pick<SignalResult, "signal" | "watch" | "bias">;
+  h4?: Pick<SignalResult, "signal" | "watch" | "bias">;
   prev?: SignalResult; // last good result, kept through a failed scan
   watch?: { side: string; price: number; pullback: boolean } | null;
 };
@@ -40,7 +42,7 @@ export function ArchiveList({ items, onDelete }: { items?: Archived[]; onDelete:
   return (
     <div className="mt-2 rounded-md border border-slate-300 bg-slate-50 p-2 text-[11px] text-slate-700">
       <p className="font-bold">Archive</p>
-      {items.map((a) => (
+      {items.slice(0, 1).map((a) => (
         <div key={a.id} className="mt-1 flex items-start justify-between gap-2">
           <span>
             {a.label} {a.streak}x, score {a.score ?? "—"}
@@ -78,7 +80,7 @@ function plan(h: Analysis, dir: 1 | -1) {
 
 const px = (n: number) => n.toLocaleString(undefined, { maximumSignificantDigits: 5 });
 
-export default function CardSignal({ s, price, loading }: { s?: SignalResult; price?: number | null; loading?: boolean }) {
+export default function CardSignal({ s, price, loading, marked, onToggle }: { s?: SignalResult; price?: number | null; loading?: boolean; marked: string[]; onToggle: (tf: string) => void }) {
   if (loading)
     return (
       <p role="status" className="mt-2 flex items-center gap-2 text-[11px] text-indigo-700">
@@ -102,7 +104,20 @@ export default function CardSignal({ s, price, loading }: { s?: SignalResult; pr
         <span className={`rounded px-2 py-0.5 font-extrabold ${cls}`}>{label}{side !== "WAIT" && s.streak ? ` ${s.streak}x` : ""}</span>
         <span>score {s.score ?? "—"}, confidence {s.confidence}%</span>
       </div>
-      <p className="mt-1">{s.bias}{s.conflict ? " (timeframes conflict)" : ""}</p>
+      <div className="mt-1 grid grid-cols-3 gap-1 text-center">
+        {([["15m", s.m15], ["1H", s], ["4H", s.h4]] as const).map(([t, x]) => {
+          const text = labelOf(x) || "rescan";
+          const tone = text === "LONG" ? "bg-emerald-600 text-white" : text === "SHORT" ? "bg-rose-600 text-white" : text.startsWith("MONITOR") ? "bg-amber-200" : "bg-slate-100";
+          return (
+            <button key={t} type="button" title={x?.bias} aria-pressed={marked.includes(t)} onClick={() => onToggle(t)} className={`rounded border-2 px-1 py-1 ${marked.includes(t) ? "border-indigo-600" : "border-transparent"} ${tone}`}>
+              <b className="block">{t}</b>
+              {text}
+              {marked.includes(t) && <span className="block text-[9px] font-bold">★ monitored</span>}
+            </button>
+          );
+        })}
+      </div>
+      <p className="mt-1">1H: {s.bias}{s.conflict ? " (timeframes conflict)" : ""}</p>
       <p className="mt-1">Timeframes: {bulls}/4 bullish, {bears}/4 bearish</p>
       {side === "MONITOR" && s.watch && (
         <div className="mt-1 rounded bg-amber-50 p-1 tabular-nums">
