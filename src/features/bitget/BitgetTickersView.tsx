@@ -1,10 +1,11 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import CardSignal, { sideOf, withStreak, type SignalResult } from "./bitgetCardSignal";
+import CardSignal, { ArchiveList, labelOf, toArchive, withStreak, type Archived, type SignalResult } from "./bitgetCardSignal";
 
 const STORAGE_KEY = "bitget-tickers-v1";
 const MONITOR_KEY = "bitget-monitor-v1";
 const SIGNAL_KEY = "bitget-signals-v1";
+const ARCHIVE_KEY = "bitget-archive-v1";
 
 type TickerRow = {
   symbol: string;
@@ -90,9 +91,22 @@ export default function BitgetTickersView() {
   const [scanning, setScanning] = useState<string | null>(null);
   const [scanStatus, setScanStatus] = useState("");
   const busy = useRef(false);
+  const [archive, setArchive] = useState<Record<string, Archived[]>>({});
+
+  const saveArchive = (symbol: string, change: (items: Archived[]) => Archived[]) => {
+    try {
+      const all: Record<string, Archived[]> = JSON.parse(localStorage.getItem(ARCHIVE_KEY) || "{}");
+      all[symbol] = change(all[symbol] ?? []);
+      localStorage.setItem(ARCHIVE_KEY, JSON.stringify(all));
+      setArchive(all);
+    } catch {
+      setError("Could not save the archive in this browser.");
+    }
+  };
 
   useEffect(() => {
     try {
+      setArchive(JSON.parse(localStorage.getItem(ARCHIVE_KEY) || "{}"));
       setMonitored(JSON.parse(localStorage.getItem(MONITOR_KEY) || "[]"));
       setSignals(JSON.parse(localStorage.getItem(SIGNAL_KEY) || "{}"));
     } catch {
@@ -153,9 +167,14 @@ export default function BitgetTickersView() {
         try {
           const r = await fetch(`/api/bitget-signals?symbol=${c.bitgetSymbol}`);
           const j = await r.json();
-          next[c.symbol] = r.ok ? withStreak(j, before[c.symbol]) : { error: j.error };
+          if (!r.ok) throw new Error(j.error);
+          const last = before[c.symbol]?.prev ?? before[c.symbol];
+          next[c.symbol] = withStreak(j, last);
+          const old = toArchive(last, next[c.symbol]);
+          // newest first, 5 per coin
+          if (old) saveArchive(c.symbol, (items) => [old, ...items.filter((x) => x.id !== old.id)].slice(0, 5));
         } catch (e) {
-          next[c.symbol] = { error: (e as Error).message };
+          next[c.symbol] = { error: (e as Error).message, prev: before[c.symbol]?.prev ?? before[c.symbol] };
         }
         setSignals((old) => ({ ...old, [c.symbol]: next[c.symbol] }));
         await new Promise((done) => setTimeout(done, 250));
@@ -242,7 +261,8 @@ export default function BitgetTickersView() {
       list = list.filter((r) => r.symbol.toUpperCase() === coinFilter);
     }
     if (pctMode === "monitor") list = list.filter((r) => monitored.includes(r.symbol));
-    if (sideFilter !== "all") list = list.filter((r) => sideOf(signals[r.symbol]) === sideFilter);
+    if (sideFilter === "ARCHIVED") list = list.filter((r) => archive[r.symbol]?.length);
+    else if (sideFilter !== "all") list = list.filter((r) => labelOf(signals[r.symbol]) === sideFilter);
     list = list.filter((r) => {
       const p = r.displayPct;
       if (pctFilter === "all" || pctFilter === "sort_desc") return true;
@@ -266,7 +286,7 @@ export default function BitgetTickersView() {
       if (bp == null) return -1;
       return pctFilter === "sort_desc" ? bp - ap : Math.abs(bp) - Math.abs(ap);
     });
-  }, [enriched, coinFilter, pctFilter, pctMode, monitored, sideFilter, signals]);
+  }, [enriched, coinFilter, pctFilter, pctMode, monitored, sideFilter, signals, archive]);
 
   const summary = useMemo(() => {
     const usable = enriched.filter((r) => r.available && r.displayPct != null);
@@ -437,7 +457,9 @@ export default function BitgetTickersView() {
             <option value="all">All</option>
             <option value="LONG">LONG</option>
             <option value="SHORT">SHORT</option>
-            <option value="MONITOR">MONITOR (near)</option>
+            <option value="MONITOR LONG">MONITOR LONG</option>
+            <option value="MONITOR SHORT">MONITOR SHORT</option>
+            <option value="ARCHIVED">Has archive</option>
             <option value="WAIT">WAIT</option>
           </select>
         </label>
@@ -536,6 +558,7 @@ export default function BitgetTickersView() {
                 </div>
 
                 <CardSignal s={signals[r.symbol]} price={r.lastPrice} loading={scanning === r.symbol} />
+                <ArchiveList items={archive[r.symbol]} onDelete={(id) => saveArchive(r.symbol, (items) => items.filter((x) => x.id !== id))} />
                 <button
                   type="button"
                   aria-pressed={monitored.includes(r.symbol)}
