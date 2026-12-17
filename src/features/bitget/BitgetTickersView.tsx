@@ -160,7 +160,7 @@ export default function BitgetTickersView() {
     list = list.filter((r) => {
       const p = r.displayPct;
       if (pctFilter === "all") return true;
-      if (p == null) return pctFilter === "all";
+      if (p == null) return false;
       if (pctFilter === "up") return p > 0;
       if (pctFilter === "down") return p < 0;
       if (pctFilter === "abs1") return Math.abs(p) >= 1;
