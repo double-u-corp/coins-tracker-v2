@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import PositionCalculator from "./PositionCalculator";
 import CardSignal, { ArchiveList, labelOf, toArchive, withStreak, type Archived, type SignalResult } from "./bitgetCardSignal";
 
 const STORAGE_KEY = "bitget-tickers-v1";
@@ -89,6 +90,7 @@ export default function BitgetTickersView() {
   const [signals, setSignals] = useState<Record<string, SignalResult>>({});
   const [sideFilter, setSideFilter] = useState("all");
   const [scanning, setScanning] = useState<string | null>(null);
+  const [picked, setPicked] = useState<string | null>(null);
   const [scanStatus, setScanStatus] = useState("");
   const busy = useRef(false);
   const [now, setNow] = useState(() => Date.now());
@@ -376,6 +378,7 @@ export default function BitgetTickersView() {
             </p>
           )}
         </div>
+        <div className="flex flex-col items-start gap-1">
         <button
           type="button"
           onClick={() => void run()}
@@ -384,7 +387,8 @@ export default function BitgetTickersView() {
         >
           {loading ? scanStatus || "Fetching Bitget…" : "↻ Fetch prices and signals"}
         </button>
-        {!loading && <span className="self-center text-xs font-bold text-slate-700">{nextScan}</span>}
+        {!loading && <span className="text-xs font-bold text-slate-700">{nextScan}</span>}
+        </div>
       </div>
 
       {error && (
@@ -519,6 +523,9 @@ export default function BitgetTickersView() {
             return (
               <div
                 key={r.symbol}
+                onClick={(ev) => {
+                  if (!(ev.target as HTMLElement).closest("button,summary,details,input,a")) setPicked(r.symbol);
+                }}
                 className={`rounded-xl border-2 p-3 shadow-sm ${borderCls}`}
               >
                 <div className="flex items-start justify-between gap-2">
@@ -578,6 +585,9 @@ export default function BitgetTickersView() {
                   </span>
                 </div>
 
+                <button type="button" onClick={() => setPicked(r.symbol)} className="mt-2 w-full rounded-md bg-slate-800 py-1 text-[11px] font-bold text-white">
+                  Calculate size
+                </button>
                 <CardSignal s={signals[r.symbol]} price={r.lastPrice} loading={scanning === r.symbol} />
                 <ArchiveList items={archive[r.symbol]} onDelete={(id) => saveArchive(r.symbol, (items) => items.filter((x) => x.id !== id))} />
                 <button
@@ -592,6 +602,16 @@ export default function BitgetTickersView() {
             );
           })}
         </div>
+      )}
+      {picked && (
+        <PositionCalculator
+          key={picked}
+          name={rows.find((r) => r.symbol === picked)?.name ?? picked}
+          price={rows.find((r) => r.symbol === picked)?.lastPrice ?? null}
+          signal={signals[picked]}
+          label={labelOf(signals[picked])}
+          onClose={() => setPicked(null)}
+        />
       )}
     </div>
   );
