@@ -1,4 +1,4 @@
-export type Candle = { ts: number; close: number; volume: number };
+export type Candle = { ts: number; high: number; low: number; close: number; volume: number };
 export const TIMEFRAMES = ["15m", "1H", "4H", "1D"] as const;
 export type Timeframe = (typeof TIMEFRAMES)[number];
 export const TF_MS: Record<Timeframe, number> = { "15m": 9e5, "1H": 36e5, "4H": 144e5, "1D": 864e5 };
@@ -54,7 +54,15 @@ export function analyze(candles: Candle[]) {
   if (volumeOk && last.close > prev.close) add(2, "price rising on stronger volume");
   if (volumeOk && last.close < prev.close) add(-2, "price falling on stronger volume");
   const direction = m.hist > 0 && r >= 50 ? "Bullish" : m.hist < 0 && r < 50 ? "Bearish" : "Mixed";
-  return { score, reasons, direction, rsi: r, ...m, volume: last.volume, avgVolume: avgVol, volumeRatio: ratio, candleTs: last.ts };
+  const recent = candles.slice(-20);
+  const sma20 = recent.reduce((s, x) => s + x.close, 0) / 20;
+  const atr = candles.slice(-14).reduce((s, x, i) => {
+    const pc = candles[candles.length - 15 + i].close;
+    return s + Math.max(x.high - x.low, Math.abs(x.high - pc), Math.abs(x.low - pc));
+  }, 0) / 14;
+  const support = Math.min(...recent.map((x) => x.low));
+  const resistance = Math.max(...recent.map((x) => x.high));
+  return { close: last.close, sma20, atr, support, resistance, score, reasons, direction, rsi: r, ...m, volume: last.volume, avgVolume: avgVol, volumeRatio: ratio, candleTs: last.ts };
 }
 
 export type Analysis = NonNullable<ReturnType<typeof analyze>>;
@@ -64,18 +72,32 @@ export function decide(tf: Record<Timeframe, Analysis | null>, now = Date.now())
   const h1 = tf["1H"];
   const stale = TIMEFRAMES.some((t) => tf[t] && now - tf[t]!.candleTs > TF_MS[t] * 2.5);
   if (!h1 || !tf["4H"] || !tf["1D"] || stale)
-    return { score: null, signal: "WAIT", bias: "Not enough fresh data", confidence: 0, conflict: false };
+    return { score: null, signal: "WAIT", bias: "Not enough fresh data", confidence: 0, conflict: false, watch: null };
   const sign = (t: Timeframe) => (tf[t]?.direction === "Bullish" ? 1 : tf[t]?.direction === "Bearish" ? -1 : 0);
   const score = Math.max(-10, Math.min(10, h1.score + sign("4H") + sign("1D")));
   const side = Math.sign(score);
   const conflict = side !== 0 && (sign("4H") === -side || sign("1D") === -side);
   const vetoed = side !== 0 && sign("4H") === -side && sign("1D") === -side;
-  const strong = Math.abs(score) >= 6 && !vetoed;
-  const signal = strong ? (side > 0 ? "LONG" : "SHORT") : "WAIT";
-  const bias = vetoed ? "4H and 1D both oppose the 1H" : Math.abs(score) >= 3 ? `${strong ? "" : "Weak "}${side > 0 ? "long" : "short"} bias` : "No clear bias";
+  // No forced calls: every check must pass, otherwise WAIT
+  const blockers: string[] = [];
+  if (Math.abs(score) < 6) blockers.push(`score ${score} is below 6`);
+  if (vetoed) blockers.push("4H and 1D oppose");
+  if (side > 0 && h1.rsi >= 70) blockers.push(`RSI ${h1.rsi.toFixed(1)} is overbought`);
+  if (side < 0 && h1.rsi <= 30) blockers.push(`RSI ${h1.rsi.toFixed(1)} is oversold`);
+  if (h1.volumeRatio == null || h1.volumeRatio < 1) blockers.push(`volume ${h1.volumeRatio?.toFixed(2) ?? "?"}x is below average`);
+  if (side !== 0 && Math.sign(h1.hist) !== side) blockers.push("MACD does not agree");
+  const signal = blockers.length ? "WAIT" : side > 0 ? "LONG" : "SHORT";
+  const bias = blockers.length ? `Waiting: ${blockers.join(", ")}` : "All checks passed";
+  // Close but not ready: give a price to check, not an entry
+  let watch = null;
+  if (signal === "WAIT" && !vetoed && Math.abs(score) >= 3) {
+    const pullback = side > 0 ? h1.rsi >= 65 : h1.rsi <= 35; // stretched: wait for the 20 SMA
+    const price = pullback ? h1.sma20 : side > 0 ? h1.resistance : h1.support;
+    watch = { side: side > 0 ? "LONG" : "SHORT", price, pullback };
+  }
   let confidence = Math.abs(score) * 6;
   for (const t of ["15m", "4H", "1D"] as const) confidence += sign(t) * side * 10;
   if (h1.volumeRatio == null || h1.volumeRatio < 1) confidence -= 15;
   if (vetoed) confidence = Math.min(confidence, 20);
-  return { score, signal, bias, confidence: Math.round(Math.max(0, Math.min(95, confidence))), conflict };
+  return { score, signal, bias, confidence: Math.round(Math.max(0, Math.min(95, confidence))), conflict, watch };
 }
