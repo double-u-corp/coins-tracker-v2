@@ -4,13 +4,13 @@ import { useEffect, useState, type ReactNode } from "react";
 import { useAuth } from "@/features/auth/useAuth";
 
 const PUBLIC_NAV_LINKS = [
-  { href: "/", label: "Home" },
+  { href: "/", label: "Bitget" },
+  { href: "/dashboard", label: "Dashboard" },
   { href: "/monitor", label: "Monitor" },
   { href: "/research", label: "Research" },
   { href: "/chart", label: "Spot" },
   { href: "/calendar", label: "Calendar" },
   { href: "/timing", label: "Timing" },
-  { href: "/bitget", label: "Bitget" },
 ];
 
 const PROTECTED_NAV_LINKS = [
