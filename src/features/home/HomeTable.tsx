@@ -10,11 +10,12 @@ import {
 } from "@/lib/holdMae";
 import HomeCoinWatchDates from "./HomeCoinWatchDates";
 import HomeMonitorBoard from "./HomeMonitorBoard";
+import type { DirectionAnchorHit, HomeMonitorSnapshot, MonitorTag } from "@/lib/homeMonitorScan";
 import HomeVenueScorecard, {
   buildVenueScores,
   type VenueScore,
 } from "./HomeVenueScorecard";
-import { useState, useEffect, useMemo } from "react";
+import { useCallback, useState, useEffect, useMemo } from "react";
 import AlertBanner from "@/components/AlertBanner";
 import { formatPhp } from "@/lib/format";
 import { buildCoinNewsResearchPrompt } from "@/lib/coinNewsResearchPrompt";
@@ -27,16 +28,6 @@ import HomeMacroWatch from "./HomeMacroWatch";
 import JournalSidebar from "@/features/chart/JournalSidebar";
 import PriceUpdateModal from "./PriceUpdateModal";
 import type { CoinSummary } from "@/validators/recordSchema";
-import {
-  fetchPollSeries,
-  fetchDailyForSma,
-  MoverLineChart,
-  type PollPoint,
-  type DailyPt,
-} from "./HomeTwoDayMovers";
-
-
-
 
 
 type LadderLevel = { label: string; price: number; pct: number };
@@ -864,39 +855,32 @@ export default function HomeTable() {
   const [onHoldPromptCopied, setOnHoldPromptCopied] = useState(false);
   const [grokCatalystCopied, setGrokCatalystCopied] = useState(false);
 
-  /** Direction anchors: BTC / ETH / XAUT — 3h path (start 1 day, load more) */
+  /** Direction anchors from monitor scan (BTC / ETH / XAUT) — live price from 3h poll coins list */
   const DIRECTION_ANCHORS = ["BTCPHP", "ETHPHP", "XAUTPHP"] as const;
-  const [dirSym, setDirSym] = useState<(typeof DIRECTION_ANCHORS)[number]>("BTCPHP");
-  const [dirDays, setDirDays] = useState(1);
-  const [dirPoints, setDirPoints] = useState<PollPoint[]>([]);
-  const [dirDaily, setDirDaily] = useState<DailyPt[]>([]);
-  const [dirLoading, setDirLoading] = useState(false);
-  const [dirError, setDirError] = useState<string | null>(null);
+  const [directionAnchors, setDirectionAnchors] = useState<DirectionAnchorHit[]>([]);
 
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      setDirLoading(true);
-      setDirError(null);
-      try {
-        const hours = dirDays * 24;
-        const [poll, daily] = await Promise.all([
-          fetchPollSeries(dirSym, false, hours),
-          fetchDailyForSma(dirSym, false),
-        ]);
-        if (cancelled) return;
-        setDirPoints(poll);
-        setDirDaily(daily);
-      } catch (e) {
-        if (!cancelled) setDirError((e as Error).message || "Failed to load 3h path");
-      } finally {
-        if (!cancelled) setDirLoading(false);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [dirSym, dirDays]);
+  const onMonitorSnapshot = useCallback((snap: HomeMonitorSnapshot | null) => {
+    const list = (snap?.directionAnchors || []) as DirectionAnchorHit[];
+    // Stable BTC → ETH → XAUT order; fill missing shells from universe price only
+    const by = new Map(list.map((h) => [h.symbol.toUpperCase(), h]));
+    const ordered: DirectionAnchorHit[] = DIRECTION_ANCHORS.map((sym) => {
+      const hit = by.get(sym);
+      if (hit) return hit;
+      const coin =
+        allCoins.find((c) => c.symbol.toUpperCase() === sym) ||
+        coins.find((c) => c.symbol.toUpperCase() === sym);
+      return {
+        symbol: sym,
+        name: coin?.name || sym.replace(/PHP$/i, ""),
+        priceAtScan: coin?.currentPrice ?? 0,
+        detail: "Run monitor scan to refresh bias / plan",
+        score: 0,
+        tags: ["direction"] as MonitorTag[],
+        stayCount: 1,
+      };
+    });
+    setDirectionAnchors(ordered);
+  }, [allCoins, coins]);
 
   const copyDirectionAgent = async () => {
     const anchors = (["BTCPHP", "ETHPHP"] as const).map((sym) => {
@@ -1203,16 +1187,16 @@ export default function HomeTable() {
       {/* Lifetime realized per venue (Coins.ph · Maya · GCash · GoTyme) */}
       {!loading && <HomeVenueScorecard scores={venueScores} />}
 
-      {/* Direction anchors — BTC / ETH / XAUT only (not Monitor board) */}
+      {/* Direction anchors — BTC / ETH / XAUT from monitor scan + live 3h price */}
       {!loading && (
         <div className="mb-6 rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
           <div className="mb-2 flex flex-wrap items-start justify-between gap-2">
             <div>
               <h3 className="text-sm font-bold text-slate-900">Market direction anchors</h3>
               <p className="text-[11px] text-slate-500 max-w-xl">
-                <span className="font-semibold">BTC · ETH · XAUT</span> — market direction only (not trade
-                tiers). Direction agent = BTC + ETH news. XAUT = gold context. 3h path starts at{" "}
-                <span className="font-semibold">1 day</span>; use Load +1 day for more history.
+                <span className="font-semibold">BTC · ETH · XAUT</span> — updated when you run{" "}
+                <span className="font-semibold">Monitor scan</span>. Tags / bias / entry plan from that
+                scan; <span className="font-semibold">Now</span> price follows the latest 3h poll.
               </p>
             </div>
             <button
@@ -1224,117 +1208,144 @@ export default function HomeTable() {
             </button>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-            {DIRECTION_ANCHORS.map((sym) => {
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            {(directionAnchors.length
+              ? directionAnchors
+              : DIRECTION_ANCHORS.map((sym) => {
+                  const coin =
+                    allCoins.find((c) => c.symbol.toUpperCase() === sym) ||
+                    coins.find((c) => c.symbol.toUpperCase() === sym);
+                  return {
+                    symbol: sym,
+                    name: coin?.name || sym.replace(/PHP$/i, ""),
+                    priceAtScan: coin?.currentPrice ?? 0,
+                    detail: "Run monitor scan to refresh bias / plan",
+                    score: 0,
+                    tags: ["direction"] as MonitorTag[],
+                    stayCount: 1,
+                  } as DirectionAnchorHit;
+                })
+            ).map((hit) => {
+              const sym = hit.symbol.toUpperCase();
               const coin =
                 allCoins.find((c) => c.symbol.toUpperCase() === sym) ||
                 coins.find((c) => c.symbol.toUpperCase() === sym);
-              const pct =
-                movePctBySymbol[sym] ?? movePctBySymbol[sym.replace(/PHP$/i, "")];
-              const active = dirSym === sym;
+              const now =
+                coin?.currentPrice != null && coin.currentPrice > 0
+                  ? coin.currentPrice
+                  : null;
+              const scan = hit.priceAtScan > 0 ? hit.priceAtScan : now ?? 0;
+              const ch =
+                now != null && scan > 0 ? ((now - scan) / scan) * 100 : null;
+              const stay = Math.max(1, hit.stayCount ?? 1);
+              const plan = hit.tradePlan;
+              const tagMeta: Record<string, { label: string; className: string }> = {
+                support: { label: "30d support", className: "border-sky-200 bg-sky-50 text-sky-900" },
+                rsi: { label: "RSI oversold", className: "border-violet-200 bg-violet-50 text-violet-900" },
+                sma20: { label: "Near 20 SMA", className: "border-amber-200 bg-amber-50 text-amber-900" },
+                long: { label: "LONG", className: "border-emerald-200 bg-emerald-50 text-emerald-900" },
+                bullish: { label: "Bullish", className: "border-teal-200 bg-teal-50 text-teal-900" },
+                bearish: { label: "Bearish", className: "border-rose-200 bg-rose-50 text-rose-900" },
+                direction: { label: "Direction", className: "border-slate-200 bg-slate-50 text-slate-700" },
+              };
               return (
-                <button
+                <div
                   key={sym}
-                  type="button"
-                  onClick={() => {
-                    setDirSym(sym);
-                    setDirDays(1);
-                  }}
-                  className={`rounded-lg border px-3 py-2.5 text-left transition ${
-                    active
-                      ? "border-indigo-400 bg-indigo-50 ring-1 ring-indigo-200"
-                      : "border-slate-100 bg-slate-50/80 hover:border-slate-200"
-                  }`}
+                  className="rounded-xl border border-slate-200 bg-slate-50/40 p-3 shadow-sm"
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-bold text-slate-900">
-                      {coin?.name || sym.replace("PHP", "")}{" "}
-                      <span className="font-mono text-[10px] text-slate-500">{sym}</span>
-                    </span>
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-sm font-bold text-slate-900 truncate">
+                        {hit.name}{" "}
+                        <span className="font-mono text-[10px] font-semibold text-slate-500">
+                          {sym}
+                        </span>
+                      </div>
+                      <div className="mt-1 flex flex-wrap gap-1">
+                        {(hit.tags || ["direction"])
+                          .filter((tg) => tg !== "direction")
+                          .map((tg) => {
+                            const meta = tagMeta[tg] || {
+                              label: tg,
+                              className: "border-slate-200 bg-white text-slate-700",
+                            };
+                            const label = stay >= 2 ? `${meta.label} · ${stay}×` : meta.label;
+                            return (
+                              <span
+                                key={tg}
+                                className={`rounded border px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-wide ${meta.className}`}
+                              >
+                                {label}
+                              </span>
+                            );
+                          })}
+                        {!(hit.tags || []).filter((tg) => tg !== "direction").length && (
+                          <span className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[9px] font-bold text-slate-500">
+                            Run scan
+                          </span>
+                        )}
+                      </div>
+                      <p className="mt-1 text-[11px] text-slate-600 leading-snug">{hit.detail}</p>
+                    </div>
                     <Link
                       href={`/chart?symbol=${encodeURIComponent(sym)}`}
-                      onClick={(e) => e.stopPropagation()}
-                      className="text-[10px] font-bold text-indigo-700 hover:underline"
+                      className="shrink-0 rounded-md bg-indigo-600 px-2 py-0.5 text-[11px] font-bold text-white hover:bg-indigo-700"
                     >
                       Spot →
                     </Link>
                   </div>
-                  <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                    <span className="text-sm font-bold tabular-nums text-slate-900">
-                      {coin?.currentPrice != null ? formatPhp(coin.currentPrice) : "—"}
-                    </span>
-                    {(() => {
-                      const change =
-                        pct != null && Number.isFinite(pct)
-                          ? pct
-                          : coin?.priceChangePct != null && Number.isFinite(coin.priceChangePct)
-                            ? coin.priceChangePct
-                            : null;
-                      if (change == null) {
-                        return (
-                          <PriceDirectionArrow direction={coin?.priceDirection ?? null} />
-                        );
-                      }
-                      const isUp = change > 0;
-                      const isDown = change < 0;
-                      return (
-                        <span
-                          className={`inline-flex items-center gap-0.5 text-xs font-bold tabular-nums ${
-                            isUp ? "text-green-600" : isDown ? "text-red-600" : "text-gray-500"
-                          }`}
-                        >
-                          <span aria-hidden>{isUp ? "▲" : isDown ? "▼" : ""}</span>
-                          {isUp ? "+" : ""}
-                          {change.toFixed(2)}%
-                        </span>
-                      );
-                    })()}
+
+                  <div className="mt-2 flex flex-wrap items-end justify-between gap-2 border-t border-slate-100 pt-2">
+                    <div className="font-mono text-[11px] text-slate-600">
+                      <span className="font-semibold text-slate-500">
+                        {stay > 1 ? "First scan" : "Scan"}
+                      </span>{" "}
+                      {scan > 0 ? formatPhp(scan) : "—"}
+                      <span className="text-slate-400">→</span>
+                      <span className="font-semibold text-slate-800">Now </span>
+                      {now != null ? formatPhp(now) : "—"}
+                    </div>
+                    {ch != null && Number.isFinite(ch) && (
+                      <span
+                        className={`text-xs font-extrabold tabular-nums ${
+                          ch > 0 ? "text-emerald-700" : ch < 0 ? "text-rose-700" : "text-slate-500"
+                        }`}
+                      >
+                        {ch > 0 ? "▲" : ch < 0 ? "▼" : ""} {ch >= 0 ? "+" : ""}
+                        {ch.toFixed(2)}%
+                      </span>
+                    )}
                   </div>
-                </button>
+
+                  {plan && (
+                    <div
+                      className={`mt-2 rounded-md border px-2 py-1.5 text-[10px] ${
+                        plan.side === "short"
+                          ? "border-rose-200 bg-rose-50/80 text-rose-950"
+                          : "border-emerald-200 bg-emerald-50/80 text-emerald-950"
+                      }`}
+                    >
+                      <span className="font-extrabold uppercase">
+                        {plan.side === "short" ? "SHORT plan" : "LONG plan"}
+                      </span>
+                      <span className="mx-1 text-slate-400">·</span>
+                      Entry ~{formatPhp(plan.entry)}
+                      <span className="mx-1 text-slate-400">·</span>
+                      Stop ~{formatPhp(plan.stop)}
+                      {plan.target != null && (
+                        <>
+                          <span className="mx-1 text-slate-400">·</span>
+                          Target ~{formatPhp(plan.target)}
+                        </>
+                      )}
+                      {plan.note && (
+                        <div className="mt-0.5 text-[10px] opacity-90">{plan.note}</div>
+                      )}
+                    </div>
+                  )}
+                </div>
               );
             })}
-          </div>
-
-          <div className="mt-3 rounded-lg border border-slate-100 bg-slate-50/50 p-2.5">
-            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-              <p className="text-[11px] font-semibold text-slate-700">
-                3h poll · {dirSym.replace(/PHP$/i, "")} · last {dirDays} day
-                {dirDays === 1 ? "" : "s"} (~{dirDays * 8} prints)
-              </p>
-              <div className="flex flex-wrap items-center gap-1">
-                {([1, 2, 3, 7] as const).map((d) => (
-                  <button
-                    key={d}
-                    type="button"
-                    disabled={dirLoading}
-                    onClick={() => setDirDays(d)}
-                    className={`rounded-md border px-2 py-0.5 text-[10px] font-bold transition disabled:opacity-40 ${
-                      dirDays === d
-                        ? "border-indigo-500 bg-indigo-600 text-white"
-                        : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-                    }`}
-                  >
-                    {d}d
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  disabled={dirLoading || dirDays >= 14}
-                  onClick={() => setDirDays((d) => Math.min(14, d + 1))}
-                  className="rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[10px] font-bold text-indigo-900 hover:bg-indigo-100 disabled:opacity-40"
-                >
-                  +1 day
-                </button>
-              </div>
-            </div>
-            {dirError && <p className="text-[11px] text-rose-600 mb-1">{dirError}</p>}
-            {dirLoading && dirPoints.length === 0 ? (
-              <p className="text-xs text-slate-500 py-6 text-center">Loading 3h path…</p>
-            ) : dirPoints.length === 0 ? (
-              <p className="text-xs text-slate-500 py-6 text-center">No 3h prints for this window.</p>
-            ) : (
-              <MoverLineChart points={dirPoints} symbol={dirSym} dailyPoints={dirDaily} />
-            )}
           </div>
         </div>
       )}
@@ -1872,6 +1883,7 @@ export default function HomeTable() {
           (c) => (c as { trackingEnabled?: boolean }).trackingEnabled !== false
         )}
         watchPlanCoins={watchPlanForPrompt}
+        onSnapshot={onMonitorSnapshot}
       />
 
           <HomeCoinWatchDates journalEntries={journalEntries} allCoins={allCoins} />

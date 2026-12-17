@@ -14,13 +14,10 @@ import type {
 import { isOlderThanLastPoll, lastCompletedManilaPollSlot, nextManilaPollSlot } from "@/lib/pollWindowCache";
 import { compareByTier, getCoinTier } from "@/lib/coinPriorityTiers";
 
-/** Tags shown on the board (excludes the BTC/ETH/XAUT "direction" anchor tag). */
-type SetupTag = Exclude<MonitorTag, "direction">;
-
 type CoinPx = { symbol: string; name?: string; currentPrice?: number | null };
 
 type MergedHit = MonitorHitBase & {
-  tags: SetupTag[];
+  tags: MonitorTag[];
   /** Extra bits for label chips */
   positionPct?: number;
   rsi?: number;
@@ -37,7 +34,7 @@ function pctChange(atScan: number, now: number | null | undefined): number | nul
 
 /** Setup tags only — BTC/ETH/XAUT live under Home → Market direction anchors. */
 const TAG_META: Record<
-  SetupTag,
+  Exclude<MonitorTag, "direction">,
   { label: string; className: string }
 > = {
   support: {
@@ -66,6 +63,17 @@ const TAG_META: Record<
   },
 };
 
+type BoardTag = Exclude<MonitorTag, "direction">;
+function tagLabel(t: string): string {
+  return (TAG_META as Record<string, { label: string }>)[t]?.label || t;
+}
+function tagClass(t: string): string {
+  return (
+    (TAG_META as Record<string, { className: string }>)[t]?.className ||
+    "border-slate-200 bg-slate-50 text-slate-700"
+  );
+}
+
 /** Merge top-8 lists → unique coins (no BTC/ETH/XAUT — those are direction anchors only). */
 function mergeMonitorHits(snap: HomeMonitorSnapshot | null): MergedHit[] {
   if (!snap) return [];
@@ -73,7 +81,7 @@ function mergeMonitorHits(snap: HomeMonitorSnapshot | null): MergedHit[] {
 
   const upsert = (
     h: MonitorHitBase,
-    tag: SetupTag,
+    tag: Exclude<MonitorTag, "direction">,
     extra?: Partial<MergedHit>
   ) => {
     const key = h.symbol.toUpperCase();
@@ -179,7 +187,7 @@ function HitRow({
           <div className="mt-1 flex flex-wrap gap-1">
             {hit.tags.map((t) => {
               const stay = Math.max(1, hit.stayCount ?? 1);
-              const base = TAG_META[t]?.label || t;
+              const base = tagLabel(t);
               const label = stay >= 2 ? `${base} · ${stay}×` : base;
               return (
                 <span
@@ -190,7 +198,7 @@ function HitRow({
                       : base
                   }
                   className={`rounded border px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-wide ${
-                    TAG_META[t]?.className || "border-slate-200 bg-slate-50 text-slate-700"
+                    tagClass(t)
                   }`}
                 >
                   {label}
@@ -359,7 +367,7 @@ function buildEntryMonitorPrompt(
     const sym = (h.symbol || "").toUpperCase();
     if (!sym) continue;
     const base = h.name || sym.replace(/PHP$/i, "");
-    const tags = h.tags.map((tg) => TAG_META[tg]?.label || tg);
+    const tags = h.tags.map((tg) => tagLabel(tg));
     const tp = h.tradePlan;
     const plan = tp
       ? `${tp.side.toUpperCase()} entry ~${tp.entry} · stop ~${tp.stop}${
@@ -451,10 +459,13 @@ function buildEntryMonitorPrompt(
 export default function HomeMonitorBoard({
   universe,
   watchPlanCoins = [],
+  onSnapshot,
 }: {
   universe: CoinPx[];
   /** Watch / plan · not held — included in Entry monitor prompt */
   watchPlanCoins?: CoinPx[];
+  /** Parent (Home) uses directionAnchors for Market direction cards */
+  onSnapshot?: (snap: HomeMonitorSnapshot | null) => void;
 }) {
   const [snap, setSnap] = useState<HomeMonitorSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
@@ -462,7 +473,7 @@ export default function HomeMonitorBoard({
   const [error, setError] = useState<string | null>(null);
   const [promptCopied, setPromptCopied] = useState(false);
   /** Manage-style chip filter: All or one MonitorTag (stay ×N is on the tag label, not a separate tab) */
-  const [tagFilter, setTagFilter] = useState<SetupTag | "All">("All");
+  const [tagFilter, setTagFilter] = useState<Exclude<MonitorTag, "direction"> | "All">("All");
 
   const trackedUniverse = universe.filter(
     (c) => (c as { trackingEnabled?: boolean }).trackingEnabled !== false
@@ -477,7 +488,7 @@ export default function HomeMonitorBoard({
 
 
   const tagCount = useCallback(
-    (t: SetupTag | "All") => {
+    (t: MonitorTag | "All") => {
       if (t === "All") return merged.length;
       return merged.filter((h) => h.tags.includes(t)).length;
     },
@@ -486,7 +497,7 @@ export default function HomeMonitorBoard({
 
   /** Highest consecutive-run count among coins carrying each tag (for chip labels). */
   const maxStayByTag = useMemo(() => {
-    const m = {} as Partial<Record<SetupTag, number>>;
+    const m = {} as Record<MonitorTag, number>;
     for (const h of merged) {
       const stay = Math.max(1, h.stayCount ?? 1);
       for (const t of h.tags) {
@@ -512,13 +523,15 @@ export default function HomeMonitorBoard({
       const res = await fetch("/api/home-monitor-scan");
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed to load");
-      setSnap(data.snapshot ?? null);
+      const next = data.snapshot ?? null;
+      setSnap(next);
+      onSnapshot?.(next);
     } catch (e) {
       setError((e as Error).message);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [onSnapshot]);
 
   useEffect(() => {
     void load();
@@ -531,7 +544,9 @@ export default function HomeMonitorBoard({
       const res = await fetch("/api/home-monitor-scan", { method: "POST" });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Scan failed");
-      setSnap(data.snapshot ?? null);
+      const next = data.snapshot ?? null;
+      setSnap(next);
+      onSnapshot?.(next);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -661,7 +676,7 @@ export default function HomeMonitorBoard({
           >
             All <span className="opacity-70">{tagCount("All")}</span>
           </button>
-          {(Object.keys(TAG_META) as SetupTag[]).map((t) => {
+          {(Object.keys(TAG_META) as Exclude<MonitorTag, "direction">[]).map((t) => {
             const active = tagFilter === t;
             const count = tagCount(t);
             return (
@@ -673,16 +688,16 @@ export default function HomeMonitorBoard({
                 onClick={() => setTagFilter(active ? "All" : t)}
                 title={
                   count === 0
-                    ? `No coins with ${TAG_META[t].label} this run`
-                    : `Show only ${TAG_META[t].label}`
+                    ? `No coins with ${tagLabel(t)} this run`
+                    : `Show only ${tagLabel(t)}`
                 }
                 className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 disabled:cursor-not-allowed disabled:opacity-40 ${
                   active
-                    ? TAG_META[t].className + " ring-1 ring-offset-1 ring-slate-400"
-                    : `${TAG_META[t].className} opacity-80 hover:opacity-100`
+                    ? tagClass(t) + " ring-1 ring-offset-1 ring-slate-400"
+                    : `${tagClass(t)} opacity-80 hover:opacity-100`
                 }`}
               >
-                {TAG_META[t].label}
+                {tagLabel(t)}
                 {(maxStayByTag[t] ?? 0) >= 2 ? ` · ${maxStayByTag[t]}×` : ""}{" "}
                 <span className="opacity-70">{count}</span>
               </button>
@@ -713,7 +728,7 @@ export default function HomeMonitorBoard({
             <h3 className="text-sm font-extrabold text-slate-900">
               {tagFilter === "All"
                 ? `Merged watchlist · ${merged.length} coin${merged.length === 1 ? "" : "s"}`
-                : `${TAG_META[tagFilter].label} · ${filtered.length} of ${merged.length}`}
+                : `${tagLabel(tagFilter)} · ${filtered.length} of ${merged.length}`}
             </h3>
             <p className="text-[11px] text-slate-500">
               Deduped from support / RSI / 20 SMA / LONG / Bullish / Bearish. BTC · ETH · XAUT are under Market direction anchors (not listed here).

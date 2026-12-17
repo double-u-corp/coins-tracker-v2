@@ -93,6 +93,14 @@ export type ShortBiasHit = MonitorHitBase & {
   maxPossibleScore: number;
 };
 
+/** BTC / ETH / XAUT — always stored for Home → Market direction anchors. */
+export type DirectionAnchorHit = MonitorHitBase & {
+  tags: MonitorTag[];
+  bias?: string;
+  confluenceScore?: number;
+  maxPossibleScore?: number;
+};
+
 export type HomeMonitorSnapshot = {
   scannedAt: string; // ISO
   scannedAtManila?: string;
@@ -112,7 +120,7 @@ export type HomeMonitorSnapshot = {
   /** Top 8 Spot SHORT / STRONG SHORT (risk-off). */
   shortBias?: ShortBiasHit[];
   /** Always BTC / ETH / XAUT when tracked — market direction flow only. */
-  directionAnchors?: MonitorHitBase[];
+  directionAnchors?: DirectionAnchorHit[];
 };
 
 function manilaLabel(d = new Date()): string {
@@ -577,11 +585,14 @@ export async function runHomeMonitorScan(): Promise<HomeMonitorSnapshot> {
   const smaHits: NearSma20Hit[] = [];
   const longHits: LongBiasHit[] = [];
   const shortHits: ShortBiasHit[] = [];
+  const directionHits: DirectionAnchorHit[] = [];
+  const DIRECTION_SET = new Set(["BTCPHP", "ETHPHP", "XAUTPHP"]);
 
   for (const c of active) {
     const rows = byCoin.get(c.id) || [];
     const points = toDailyPoints(rows);
     const name = c.name || c.symbol.replace(/PHP$/i, "");
+    const symU = c.symbol.toUpperCase();
     const ns = scoreNearSupport(points);
     if (ns) {
       const plan = suggestTradePlan(points, "support");
@@ -612,7 +623,65 @@ export async function runHomeMonitorScan(): Promise<HomeMonitorSnapshot> {
       const plan = suggestTradePlan(points, "short");
       shortHits.push({ symbol: c.symbol, name, ...sh, tradePlan: plan ?? undefined });
     }
+
+    // Always capture BTC / ETH / XAUT for Market direction anchors (even if not in top-8 lists)
+    if (DIRECTION_SET.has(symU) && points.length >= 14) {
+      const last = points[points.length - 1];
+      const price = last.close ?? last.high;
+      if (price > 0) {
+        const conf = computeConfluenceSignal(points);
+        const tags: MonitorTag[] = ["direction"];
+        if (ns) tags.push("support");
+        if (rs) tags.push("rsi");
+        if (sm) tags.push("sma20");
+        if (lg) {
+          tags.push("long");
+          tags.push("bullish");
+        }
+        if (sh) tags.push("bearish");
+        const hint =
+          sh != null
+            ? "short"
+            : lg != null
+              ? "long"
+              : ns != null
+                ? "support"
+                : rs != null
+                  ? "rsi"
+                  : sm != null
+                    ? "sma20"
+                    : "neutral";
+        const plan = suggestTradePlan(points, hint as "support" | "rsi" | "sma20" | "long" | "short" | "neutral");
+        const parts: string[] = [];
+        if (sm) parts.push(sm.detail);
+        if (rs) parts.push(rs.detail);
+        if (ns) parts.push(ns.detail);
+        parts.push(
+          `${conf.bias} · score ${conf.score >= 0 ? "+" : ""}${conf.score}/±${conf.maxPossibleScore}${
+            conf.bias.includes("SHORT") ? " · risk-off" : conf.bias.includes("LONG") ? " · constructive" : ""
+          }`
+        );
+        directionHits.push({
+          symbol: c.symbol,
+          name,
+          priceAtScan: price,
+          detail: parts.filter(Boolean).join(" · "),
+          score: conf.score,
+          tags,
+          bias: conf.bias,
+          confluenceScore: conf.score,
+          maxPossibleScore: conf.maxPossibleScore,
+          tradePlan: plan ?? undefined,
+        });
+      }
+    }
   }
+
+  // Stable order BTC → ETH → XAUT
+  directionHits.sort((a, b) => {
+    const order = ["BTCPHP", "ETHPHP", "XAUTPHP"];
+    return order.indexOf(a.symbol.toUpperCase()) - order.indexOf(b.symbol.toUpperCase());
+  });
 
   near.sort((a, b) => b.score - a.score);
   pump.sort((a, b) => b.score - a.score);
@@ -635,8 +704,8 @@ export async function runHomeMonitorScan(): Promise<HomeMonitorSnapshot> {
     // Bullish = same Spot LONG list (explicit category for filters)
     bullishBias: applyStreak(longHits.slice(0, 8), prevMap),
     shortBias: applyStreak(shortHits.slice(0, 8), prevMap),
-    // BTC / ETH / XAUT → Home “Market direction anchors” (3h UI), not this snapshot board
-    directionAnchors: [],
+    // BTC / ETH / XAUT → Home “Market direction anchors” (monitor detail + live 3h price on UI)
+    directionAnchors: applyStreak(directionHits, prevMap) as DirectionAnchorHit[],
   };
 
   await prisma.catalystLog.upsert({

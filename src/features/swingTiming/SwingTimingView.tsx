@@ -1252,38 +1252,7 @@ export default function SwingTimingView() {
             </ol>
           </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-[10px] font-semibold text-gray-500 uppercase tracking-wide mr-1">
-            Activity (slots/weekdays)
-          </span>
-          {[7, 14, 28].map((d) => (
-            <button
-              key={d}
-              type="button"
-              onClick={() => setDays(d)}
-              disabled={loading}
-              className={`rounded-md px-3 py-1.5 text-xs font-semibold border transition-colors ${
-                days === d
-                  ? "bg-indigo-600 text-white border-indigo-600"
-                  : "bg-white text-gray-700 border-gray-300 hover:bg-gray-50"
-              } disabled:opacity-50`}
-            >
-              {d}d
-            </button>
-          ))}
-          <button
-            type="button"
-            onClick={() => void loadWeeklyBrief(true)}
-            disabled={weeklyBriefLoading}
-            className="rounded-md border border-sky-400 bg-sky-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-sky-700 disabled:opacity-50"
-            title="Recompute 7d/14d/28d Timing + macro impact and save Monday weekly brief"
-          >
-            {weeklyBriefLoading ? "Analyzing 7/14/28d…" : "📅 Full weekly analysis"}
-          </button>
-        </div>
       </div>
-
-      {error && <AlertBanner variant="error" message={error} />}
 
       {(weeklyBrief || weeklyBriefMsg) && (
         <div className="rounded-lg border border-sky-200 bg-sky-50/50 p-3 shadow-sm space-y-2">
@@ -1291,8 +1260,7 @@ export default function SwingTimingView() {
             <div>
               <h2 className="text-sm font-bold text-sky-950">Weekly Monday brief</h2>
               <p className="text-[10px] text-sky-900/80">
-                After Full weekly analysis: bars + 7/14/28 line + weekday donut update here and save for Home Did you know.
-                Then message Grok “Monday weekly timing review” for research-backed interpretation.
+                Weekly summary from the last Full weekly analysis (7d / 14d / 28d + charts). Refresh with the button below. Home Did you know uses this pool.
               </p>
               {weeklyBrief && (
                 <p className="text-[10px] text-slate-500 mt-0.5">
@@ -1519,6 +1487,46 @@ export default function SwingTimingView() {
             </div>
           )}
         </div>
+
+
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="text-[11px] text-slate-600 max-w-xl">
+          Switch <span className="font-semibold">7d / 14d / 28d</span> to read each window. One click on{" "}
+          <span className="font-semibold">Full weekly analysis</span> refreshes all three tabs + the brief above.
+        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-[10px] font-semibold text-gray-500 uppercase tracking-wide mr-1">
+            Activity (slots/weekdays)
+          </span>
+          {[7, 14, 28].map((d) => (
+            <button
+              key={d}
+              type="button"
+              onClick={() => setDays(d)}
+              disabled={loading}
+              className={`rounded-md px-3 py-1.5 text-xs font-semibold border transition-colors ${
+                days === d
+                  ? "bg-indigo-600 text-white border-indigo-600"
+                  : "bg-white text-gray-700 border-gray-300 hover:bg-gray-50"
+              } disabled:opacity-50`}
+            >
+              {d}d
+            </button>
+          ))}
+          <button
+            type="button"
+            onClick={() => void loadWeeklyBrief(true)}
+            disabled={weeklyBriefLoading}
+            className="rounded-md border border-sky-400 bg-sky-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-sky-700 disabled:opacity-50"
+            title="Recompute 7d/14d/28d Timing + macro impact and save Monday weekly brief"
+          >
+            {weeklyBriefLoading ? "Analyzing 7/14/28d…" : "📅 Full weekly analysis"}
+          </button>
+        </div>
+      </div>
+
+      {error && <AlertBanner variant="error" message={error} />}
+
       )}
 
 
@@ -1573,7 +1581,12 @@ export default function SwingTimingView() {
                       <ul className="mt-1.5 space-y-0.5 text-[10px]">
                         {m.topMoves.slice(0, 4).map((c) => (
                           <li key={c.symbol} className="flex justify-between gap-2 tabular-nums">
-                            <span className="truncate font-semibold text-slate-700">{c.name}</span>
+                            <Link
+                              href={`/chart?symbol=${encodeURIComponent(c.symbol)}`}
+                              className="truncate font-semibold text-indigo-800 hover:underline"
+                            >
+                              {c.name}
+                            </Link>
                             <span
                               className={
                                 (c.pct24h ?? 0) >= 0 ? "font-bold text-emerald-700" : "font-bold text-rose-700"
@@ -1747,9 +1760,13 @@ export default function SwingTimingView() {
                             <div>
                               <span className="font-semibold text-emerald-800">Often up: </span>
                               {d.topBuyLeanCoins.map((c) => (
-                                <span key={c.symbol} className="mr-2 text-slate-700">
+                                <Link
+                                  key={c.symbol}
+                                  href={`/chart?symbol=${encodeURIComponent(c.symbol)}`}
+                                  className="mr-2 font-semibold text-emerald-900 hover:underline"
+                                >
                                   {c.name} ({c.upSharePct}%)
-                                </span>
+                                </Link>
                               ))}
                             </div>
                           )}
@@ -1757,9 +1774,13 @@ export default function SwingTimingView() {
                             <div>
                               <span className="font-semibold text-rose-800">Often down: </span>
                               {d.topSellLeanCoins.map((c) => (
-                                <span key={c.symbol} className="mr-2 text-slate-700">
+                                <Link
+                                  key={c.symbol}
+                                  href={`/chart?symbol=${encodeURIComponent(c.symbol)}`}
+                                  className="mr-2 font-semibold text-rose-900 hover:underline"
+                                >
                                   {c.name} ({c.upSharePct}%)
-                                </span>
+                                </Link>
                               ))}
                             </div>
                           )}
@@ -1885,7 +1906,12 @@ export default function SwingTimingView() {
                       {data.coinsBuyLean.map((c) => (
                         <li key={`${c.symbol}-buy`} className="flex justify-between gap-2">
                           <span className="font-semibold text-slate-900">
-                            {c.name}{" "}
+                            <Link
+                              href={`/chart?symbol=${encodeURIComponent(c.symbol)}`}
+                              className="text-indigo-800 hover:underline"
+                            >
+                              {c.name}
+                            </Link>{" "}
                             <span className="font-normal text-slate-500">· {c.dayLabel}</span>
                           </span>
                           <span className="font-mono text-emerald-800 shrink-0">
@@ -1905,7 +1931,12 @@ export default function SwingTimingView() {
                       {data.coinsSellLean.map((c) => (
                         <li key={`${c.symbol}-sell`} className="flex justify-between gap-2">
                           <span className="font-semibold text-slate-900">
-                            {c.name}{" "}
+                            <Link
+                              href={`/chart?symbol=${encodeURIComponent(c.symbol)}`}
+                              className="text-indigo-800 hover:underline"
+                            >
+                              {c.name}
+                            </Link>{" "}
                             <span className="font-normal text-slate-500">· {c.dayLabel}</span>
                           </span>
                           <span className="font-mono text-rose-800 shrink-0">
