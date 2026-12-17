@@ -8,6 +8,7 @@ type Result = {
 };
 const num = (n?: number | null) => (n == null ? "—" : Number(n.toPrecision(4)).toLocaleString(undefined, { maximumSignificantDigits: 4 }));
 
+
 export default function BitgetSignalsView() {
   const [results, setResults] = useState<Result[]>([]);
   const [status, setStatus] = useState("");
