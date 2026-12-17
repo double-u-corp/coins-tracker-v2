@@ -1487,7 +1487,7 @@ export default function SwingTimingView() {
             </div>
           )}
         </div>
-
+      )}
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-[11px] text-slate-600 max-w-xl">
@@ -1527,10 +1527,7 @@ export default function SwingTimingView() {
 
       {error && <AlertBanner variant="error" message={error} />}
 
-      )}
-
-
-            {macroImpact && (macroImpact.tips?.length || macroImpact.meetings?.length || macroImpact.message) ? (
+      {macroImpact && (macroImpact.tips?.length || macroImpact.meetings?.length || macroImpact.message) ? (
         <div className="rounded-lg border border-amber-200 bg-amber-50/40 p-3 shadow-sm space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
