@@ -28,11 +28,11 @@ export function labelOf(s?: SignalResult): string {
   return side === "MONITOR" ? `MONITOR ${s!.watch!.side}` : side ?? "";
 }
 
-/** The old result, if it reached 2x and its label has now changed. */
+/** The old MONITOR, LONG or SHORT result (1x included) once its label changes. */
 export function toArchive(before: SignalResult | undefined, now: SignalResult): Archived | null {
   const label = labelOf(before);
-  if (!before || !label || label === "WAIT" || (before.streak ?? 1) < 2 || label === labelOf(now)) return null;
-  return { id: before.updatedAt ?? String(before.streakTs), label, streak: before.streak!, score: before.score, price: before.watch?.price ?? before.timeframes?.["1H"]?.close };
+  if (!before || !label || label === "WAIT" || label === labelOf(now)) return null;
+  return { id: before.updatedAt ?? String(before.streakTs), label, streak: before.streak ?? 1, score: before.score, price: before.watch?.price ?? before.timeframes?.["1H"]?.close };
 }
 
 export function ArchiveList({ items, onDelete }: { items?: Archived[]; onDelete: (id: string) => void }) {

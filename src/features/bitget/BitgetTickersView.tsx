@@ -91,6 +91,11 @@ export default function BitgetTickersView() {
   const [scanning, setScanning] = useState<string | null>(null);
   const [scanStatus, setScanStatus] = useState("");
   const busy = useRef(false);
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(id);
+  }, []);
   const [archive, setArchive] = useState<Record<string, Archived[]>>({});
 
   const saveArchive = (symbol: string, change: (items: Archived[]) => Archived[]) => {
@@ -330,6 +335,21 @@ export default function BitgetTickersView() {
   const failed = rows.filter((r) => r.available && (!signals[r.symbol] || signals[r.symbol].error));
   const missing = rows.filter((r) => !r.available);
 
+  const countFor = (v: string) =>
+    v === "all"
+      ? rows.length
+      : rows.filter((r) => (v === "ARCHIVED" ? archive[r.symbol]?.length : labelOf(signals[r.symbol]) === v)).length;
+
+  // Labels can only change after a 1H candle closes; use the oldest scanned coin
+  const scanned = rows.flatMap((r) => signals[r.symbol]?.timeframes?.["1H"]?.candleTs ?? []);
+  const nextAt = scanned.length ? Math.min(...scanned) + 2 * 36e5 : null;
+  const nextScan =
+    nextAt == null
+      ? "Scan to get labels"
+      : now >= nextAt
+        ? "New 1H candle: scan now to revalidate"
+        : `Scan again after ${new Date(nextAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} (${Math.ceil((nextAt - now) / 60_000)} min)`;
+
   return (
     <div className="flex flex-col gap-4">
       <p className="rounded-md border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">
@@ -364,6 +384,7 @@ export default function BitgetTickersView() {
         >
           {loading ? scanStatus || "Fetching Bitget…" : "↻ Fetch prices and signals"}
         </button>
+        {!loading && <span className="self-center text-xs font-bold text-slate-700">{nextScan}</span>}
       </div>
 
       {error && (
@@ -454,13 +475,13 @@ export default function BitgetTickersView() {
         <label className="text-xs text-slate-600">
           Signal{" "}
           <select value={sideFilter} onChange={(e) => setSideFilter(e.target.value)} className="rounded-md border border-slate-300 px-2 py-1 text-xs">
-            <option value="all">All</option>
-            <option value="LONG">LONG</option>
-            <option value="SHORT">SHORT</option>
-            <option value="MONITOR LONG">MONITOR LONG</option>
-            <option value="MONITOR SHORT">MONITOR SHORT</option>
-            <option value="ARCHIVED">Has archive</option>
-            <option value="WAIT">WAIT</option>
+            <option value="all">All ({countFor("all")})</option>
+            <option value="LONG">LONG ({countFor("LONG")})</option>
+            <option value="SHORT">SHORT ({countFor("SHORT")})</option>
+            <option value="MONITOR LONG">MONITOR LONG ({countFor("MONITOR LONG")})</option>
+            <option value="MONITOR SHORT">MONITOR SHORT ({countFor("MONITOR SHORT")})</option>
+            <option value="ARCHIVED">Has archive ({countFor("ARCHIVED")})</option>
+            <option value="WAIT">WAIT ({countFor("WAIT")})</option>
           </select>
         </label>
         <button type="button" onClick={clearFilters} className="rounded-md border border-slate-300 px-2 py-1 text-xs font-bold text-slate-700">
