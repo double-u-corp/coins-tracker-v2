@@ -1,7 +1,10 @@
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import CardSignal, { type SignalResult } from "./bitgetCardSignal";
 
 const STORAGE_KEY = "bitget-tickers-v1";
+const MONITOR_KEY = "bitget-monitor-v1";
+const SIGNAL_KEY = "bitget-signals-v1";
 
 type TickerRow = {
   symbol: string;
@@ -31,7 +34,9 @@ type PctFilter =
   | "abs2"
   | "abs5"
   | "up1"
-  | "down1";
+  | "down1"
+  | "flat"
+  | "sort_desc";
 
 function formatUsd(n: number | null | undefined): string {
   if (n == null || !Number.isFinite(n)) return "—";
@@ -77,9 +82,20 @@ export default function BitgetTickersView() {
   const [pctFilter, setPctFilter] = useState<PctFilter>("all");
   const [coinFilter, setCoinFilter] = useState<string>("all");
   /** Prefer “since last check” when we have prev; else 24h */
-  const [pctMode, setPctMode] = useState<"since_check" | "24h">("since_check");
+  const [pctMode, setPctMode] = useState<"since_check" | "24h" | "monitor">("since_check");
+  const [monitored, setMonitored] = useState<string[]>([]);
+  const [signals, setSignals] = useState<Record<string, SignalResult>>({});
+  const [scanStatus, setScanStatus] = useState("");
+  const [auto, setAuto] = useState(false);
+  const busy = useRef(false);
 
   useEffect(() => {
+    try {
+      setMonitored(JSON.parse(localStorage.getItem(MONITOR_KEY) || "[]"));
+      setSignals(JSON.parse(localStorage.getItem(SIGNAL_KEY) || "{}"));
+    } catch {
+      /* ignore bad storage */
+    }
     const stored = loadStored();
     if (stored) {
       setRows(stored.rows);
@@ -119,12 +135,73 @@ export default function BitgetTickersView() {
       setRows(nextRows);
       setFetchedAt(snap.fetchedAt);
       setPrevPrices(mergedPrev);
+
+      // One coin at a time to stay gentle on rate and time limits
+      const next: Record<string, SignalResult> = {};
+      for (const [i, c] of nextRows.entries()) {
+        if (!c.available) continue;
+        setScanStatus(`Scanning signals ${i + 1} of ${nextRows.length}`);
+        try {
+          const r = await fetch(`/api/bitget-signals?symbol=${c.bitgetSymbol}`);
+          const j = await r.json();
+          next[c.symbol] = r.ok ? j : { error: j.error };
+        } catch (e) {
+          next[c.symbol] = { error: (e as Error).message };
+        }
+        setSignals((old) => ({ ...old, [c.symbol]: next[c.symbol] }));
+        await new Promise((done) => setTimeout(done, 250));
+      }
+      try {
+        localStorage.setItem(SIGNAL_KEY, JSON.stringify(next));
+      } catch {
+        /* quota / private mode */
+      }
+      setScanStatus("");
     } catch (e) {
       setError((e as Error).message);
     } finally {
       setLoading(false);
     }
   }, [rows, prevPrices]);
+
+  // Keep the timer pointed at the latest refresh
+  const refreshRef = useRef(refresh);
+  refreshRef.current = refresh;
+  const run = useCallback(async () => {
+    if (busy.current) return;
+    busy.current = true;
+    await refreshRef.current();
+    busy.current = false;
+  }, []);
+  useEffect(() => {
+    if (!auto) return;
+    const id = setInterval(() => void run(), 5 * 60_000);
+    return () => clearInterval(id);
+  }, [auto, run]);
+
+  const toggleMonitor = (symbol: string) => {
+    const next = monitored.includes(symbol)
+      ? monitored.filter((x) => x !== symbol)
+      : [...monitored, symbol];
+    setMonitored(next);
+    try {
+      localStorage.setItem(MONITOR_KEY, JSON.stringify(next));
+    } catch {
+      /* quota / private mode */
+    }
+  };
+
+  const clearFilters = () => {
+    setPctFilter("all");
+    setCoinFilter("all");
+    setPctMode("since_check");
+  };
+
+  const showGroup = (f: "up" | "down" | "flat") => {
+    clearFilters();
+    if (pctMode === "24h") setPctMode("24h");
+    setPctFilter(f);
+  };
 
   const enriched = useMemo(() => {
     return rows.map((r) => {
@@ -140,7 +217,7 @@ export default function BitgetTickersView() {
         sincePct = ((r.lastPrice - prev) / prev) * 100;
       }
       const displayPct =
-        pctMode === "since_check" && sincePct != null
+        pctMode !== "24h" && sincePct != null
           ? sincePct
           : r.price24hPcnt;
       return {
@@ -157,10 +234,12 @@ export default function BitgetTickersView() {
     if (coinFilter !== "all") {
       list = list.filter((r) => r.symbol.toUpperCase() === coinFilter);
     }
+    if (pctMode === "monitor") list = list.filter((r) => monitored.includes(r.symbol));
     list = list.filter((r) => {
       const p = r.displayPct;
-      if (pctFilter === "all") return true;
+      if (pctFilter === "all" || pctFilter === "sort_desc") return true;
       if (p == null) return false;
+      if (pctFilter === "flat") return p === 0;
       if (pctFilter === "up") return p > 0;
       if (pctFilter === "down") return p < 0;
       if (pctFilter === "abs1") return Math.abs(p) >= 1;
@@ -177,9 +256,9 @@ export default function BitgetTickersView() {
       if (ap == null && bp == null) return a.symbol.localeCompare(b.symbol);
       if (ap == null) return 1;
       if (bp == null) return -1;
-      return Math.abs(bp) - Math.abs(ap);
+      return pctFilter === "sort_desc" ? bp - ap : Math.abs(bp) - Math.abs(ap);
     });
-  }, [enriched, coinFilter, pctFilter]);
+  }, [enriched, coinFilter, pctFilter, pctMode, monitored]);
 
   const summary = useMemo(() => {
     const usable = enriched.filter((r) => r.available && r.displayPct != null);
@@ -238,12 +317,15 @@ export default function BitgetTickersView() {
         </div>
         <button
           type="button"
-          onClick={() => void refresh()}
+          onClick={() => void run()}
           disabled={loading}
           className="rounded-md border border-indigo-500 bg-indigo-600 px-3 py-2 text-xs font-bold text-white hover:bg-indigo-700 disabled:opacity-50"
         >
-          {loading ? "Fetching Bitget…" : "↻ Fetch Bitget prices"}
+          {loading ? scanStatus || "Fetching Bitget…" : "↻ Fetch prices and signals"}
         </button>
+        <label className="text-xs text-slate-600">
+          <input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} /> Rescan every 5 min
+        </label>
       </div>
 
       {error && (
@@ -255,17 +337,28 @@ export default function BitgetTickersView() {
       {/* Summary */}
       <div className={`rounded-xl border-2 px-4 py-3 shadow-sm ${flowCls}`}>
         <div className="text-xs font-extrabold uppercase tracking-wide opacity-80">Book snapshot</div>
-        <h2 className="mt-0.5 text-base font-extrabold leading-snug">
-          {summary.available === 0
-            ? "No prices yet — click Fetch Bitget prices"
-            : `${summary.up} coin${summary.up === 1 ? "" : "s"} up · ${summary.down} down${
-                summary.flat ? ` · ${summary.flat} flat` : ""
-              } · ${summary.flow}`}
-        </h2>
+        <div className="mt-1 flex flex-wrap gap-2">
+          {([
+            ["up", `${summary.up} up`],
+            ["down", `${summary.down} down`],
+            ["flat", `${summary.flat} flat`],
+          ] as const).map(([f, text]) => (
+            <button
+              key={f}
+              type="button"
+              aria-pressed={pctFilter === f}
+              onClick={() => showGroup(f)}
+              className={`rounded-md border px-3 py-1 text-sm font-extrabold ${pctFilter === f ? "border-indigo-600 bg-indigo-600 text-white" : "border-slate-300 bg-white text-slate-800"}`}
+            >
+              {text}
+            </button>
+          ))}
+          <span className="self-center text-sm font-bold">{summary.flow}</span>
+        </div>
         <p className="mt-1 text-[12px] font-medium opacity-90">
           {summary.available}/{summary.total} pairs found on Bitget
           {summary.avg != null ? ` · avg move ${formatPct(summary.avg)}` : ""}
-          {pctMode === "since_check"
+          {pctMode !== "24h"
             ? " (vs last check in this browser)"
             : " (Bitget 24h change)"}
           . Not a trade signal — confirm on Spot.
@@ -278,11 +371,12 @@ export default function BitgetTickersView() {
           % mode
           <select
             value={pctMode}
-            onChange={(e) => setPctMode(e.target.value as "since_check" | "24h")}
+            onChange={(e) => setPctMode(e.target.value as "since_check" | "24h" | "monitor")}
             className="ml-1.5 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-semibold text-slate-900"
           >
             <option value="since_check">Since last check</option>
             <option value="24h">Bitget 24h</option>
+            <option value="monitor">Monitored ({monitored.length})</option>
           </select>
         </label>
         <label className="text-[11px] font-bold text-slate-600">
@@ -293,8 +387,10 @@ export default function BitgetTickersView() {
             className="ml-1.5 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-semibold text-slate-900"
           >
             <option value="all">All</option>
+            <option value="sort_desc">Biggest to smallest</option>
             <option value="up">Up only</option>
             <option value="down">Down only</option>
+            <option value="flat">Flat only</option>
             <option value="up1">Up ≥ 1%</option>
             <option value="down1">Down ≤ −1%</option>
             <option value="abs1">|move| ≥ 1%</option>
@@ -317,6 +413,9 @@ export default function BitgetTickersView() {
             ))}
           </select>
         </label>
+        <button type="button" onClick={clearFilters} className="rounded-md border border-slate-300 px-2 py-1 text-xs font-bold text-slate-700">
+          Clear filters
+        </button>
         <span className="text-[11px] text-slate-500 ml-auto">
           Showing {filtered.length}
           {filtered.length !== enriched.length ? ` / ${enriched.length}` : ""}
@@ -399,14 +498,24 @@ export default function BitgetTickersView() {
                     )}
                   </span>
                   <span className="text-[10px] text-slate-500">
-                    {pctMode === "since_check" ? "since last check" : "24h Bitget"}
-                    {r.price24hPcnt != null && pctMode === "since_check" && (
+                    {pctMode !== "24h" ? "since last check" : "24h Bitget"}
+                    {r.price24hPcnt != null && pctMode !== "24h" && (
                       <span className="ml-1 text-slate-400">
                         · 24h {formatPct(r.price24hPcnt)}
                       </span>
                     )}
                   </span>
                 </div>
+
+                <CardSignal s={signals[r.symbol]} />
+                <button
+                  type="button"
+                  aria-pressed={monitored.includes(r.symbol)}
+                  onClick={() => toggleMonitor(r.symbol)}
+                  className="mt-2 w-full rounded-md border border-indigo-300 bg-white py-1 text-[11px] font-bold text-indigo-700"
+                >
+                  {monitored.includes(r.symbol) ? "★ Monitoring (remove)" : "☆ Monitor"}
+                </button>
               </div>
             );
           })}

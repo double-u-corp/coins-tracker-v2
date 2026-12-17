@@ -118,7 +118,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       if (t?.price24hPcnt != null && t.price24hPcnt !== "") {
         const raw = Number(t.price24hPcnt);
         if (Number.isFinite(raw)) {
-          pct24h = Math.abs(raw) <= 1 ? raw * 100 : raw;
+          pct24h = raw * 100; // always a fraction
         }
       } else if (lastPrice != null && open24h != null && open24h > 0) {
         pct24h = ((lastPrice - open24h) / open24h) * 100;
