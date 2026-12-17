@@ -4,6 +4,7 @@ import PositionCalculator from "./PositionCalculator";
 import CardSignal, { ArchiveList, labelOf, toArchive, withStreak, type Archived, type SignalResult } from "./bitgetCardSignal";
 
 
+
 const STORAGE_KEY = "bitget-tickers-v1";
 const MONITOR_KEY = "bitget-monitor-v1";
 const SIGNAL_KEY = "bitget-signals-v1";
