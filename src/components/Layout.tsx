@@ -8,6 +8,7 @@ const PUBLIC_NAV_LINKS = [
   { href: "/chart", label: "Spot" },
   { href: "/calendar", label: "Calendar" },
   { href: "/timing", label: "Timing" },
+  { href: "/bitget", label: "Bitget" },
 ];
 
 const PROTECTED_NAV_LINKS = [
