@@ -20,13 +20,14 @@ export function sideOf(s?: SignalResult): "LONG" | "SHORT" | "MONITOR" | "WAIT" 
   return s.watch ? "MONITOR" : "WAIT";
 }
 
-/** Counts consecutive 1H candles with the same side, so repeat clicks don't inflate it. */
+/** Counts 1H candles in a row with the same label, so repeat scans don't inflate it. */
 export function withStreak(now: SignalResult, before?: SignalResult): SignalResult {
-  const side = sideOf(now);
+  const key = (s?: SignalResult) => `${sideOf(s)}:${s?.watch?.side ?? ""}`;
   const ts = now.timeframes?.["1H"]?.candleTs;
-  if (!side || !ts) return now;
-  const same = sideOf(before) === side && before?.streakTs != null && ts - before.streakTs <= 36e5;
-  const streak = same ? (before!.streak ?? 1) + (ts > before!.streakTs! ? 1 : 0) : 1;
+  if (!sideOf(now) || !ts) return now;
+  const last = before?.streakTs;
+  const same = key(before) === key(now) && last != null && ts - last <= 36e5;
+  const streak = same ? (before?.streak ?? 1) + (ts > last! ? 1 : 0) : 1;
   return { ...now, streak, streakTs: ts };
 }
 
@@ -43,7 +44,14 @@ function plan(h: Analysis, dir: 1 | -1) {
 
 const px = (n: number) => n.toLocaleString(undefined, { maximumSignificantDigits: 5 });
 
-export default function CardSignal({ s, price }: { s?: SignalResult; price?: number | null }) {
+export default function CardSignal({ s, price, loading }: { s?: SignalResult; price?: number | null; loading?: boolean }) {
+  if (loading)
+    return (
+      <p role="status" className="mt-2 flex items-center gap-2 text-[11px] text-indigo-700">
+        <span className="h-3 w-3 animate-spin rounded-full border-2 border-indigo-600 border-t-transparent" />
+        Fetching signal…
+      </p>
+    );
   if (!s) return <p className="mt-2 text-[11px] text-slate-500">No suggestion yet. Fetch to scan.</p>;
   if (s.error) return <p className="mt-2 text-[11px] text-rose-700">Signal unavailable: {s.error}</p>;
   const h = s.timeframes?.["1H"];
@@ -57,7 +65,7 @@ export default function CardSignal({ s, price }: { s?: SignalResult; price?: num
   return (
     <div className="mt-2 rounded-md border border-slate-200 bg-white p-2 text-[11px] text-slate-700">
       <div className="flex items-center justify-between gap-2">
-        <span className={`rounded px-2 py-0.5 font-extrabold ${cls}`}>{label}{(side === "LONG" || side === "SHORT") && s.streak ? ` ${s.streak}x` : ""}</span>
+        <span className={`rounded px-2 py-0.5 font-extrabold ${cls}`}>{label}{side !== "WAIT" && s.streak ? ` ${s.streak}x` : ""}</span>
         <span>score {s.score ?? "—"}, confidence {s.confidence}%</span>
       </div>
       <p className="mt-1">{s.bias}{s.conflict ? " (timeframes conflict)" : ""}</p>

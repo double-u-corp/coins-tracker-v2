@@ -67,6 +67,7 @@ function loadStored(): StoredSnapshot | null {
 
 function saveStored(snap: StoredSnapshot) {
   try {
+    localStorage.removeItem(STORAGE_KEY);
     localStorage.setItem(STORAGE_KEY, JSON.stringify(snap));
   } catch {
     /* quota / private mode */
@@ -86,8 +87,8 @@ export default function BitgetTickersView() {
   const [monitored, setMonitored] = useState<string[]>([]);
   const [signals, setSignals] = useState<Record<string, SignalResult>>({});
   const [sideFilter, setSideFilter] = useState("all");
+  const [scanning, setScanning] = useState<string | null>(null);
   const [scanStatus, setScanStatus] = useState("");
-  const [auto, setAuto] = useState(false);
   const busy = useRef(false);
 
   useEffect(() => {
@@ -147,6 +148,7 @@ export default function BitgetTickersView() {
       }
       for (const [i, c] of nextRows.entries()) {
         if (!c.available) continue;
+        setScanning(c.symbol);
         setScanStatus(`Scanning signals ${i + 1} of ${nextRows.length}`);
         try {
           const r = await fetch(`/api/bitget-signals?symbol=${c.bitgetSymbol}`);
@@ -159,32 +161,28 @@ export default function BitgetTickersView() {
         await new Promise((done) => setTimeout(done, 250));
       }
       try {
+        localStorage.removeItem(SIGNAL_KEY);
         localStorage.setItem(SIGNAL_KEY, JSON.stringify(next));
       } catch {
         /* quota / private mode */
       }
       setScanStatus("");
+      setScanning(null);
     } catch (e) {
-      setError((e as Error).message);
+      setError(`Fetch failed: ${(e as Error).message}. Showing older data, if any.`);
+      setScanning(null);
+      setScanStatus("");
     } finally {
       setLoading(false);
     }
   }, [rows, prevPrices]);
 
-  // Keep the timer pointed at the latest refresh
-  const refreshRef = useRef(refresh);
-  refreshRef.current = refresh;
-  const run = useCallback(async () => {
+  const run = async () => {
     if (busy.current) return;
     busy.current = true;
-    await refreshRef.current();
+    await refresh();
     busy.current = false;
-  }, []);
-  useEffect(() => {
-    if (!auto) return;
-    const id = setInterval(() => void run(), 5 * 60_000);
-    return () => clearInterval(id);
-  }, [auto, run]);
+  };
 
   const toggleMonitor = (symbol: string) => {
     const next = monitored.includes(symbol)
@@ -192,6 +190,7 @@ export default function BitgetTickersView() {
       : [...monitored, symbol];
     setMonitored(next);
     try {
+      localStorage.removeItem(MONITOR_KEY);
       localStorage.setItem(MONITOR_KEY, JSON.stringify(next));
     } catch {
       /* quota / private mode */
@@ -308,8 +307,21 @@ export default function BitgetTickersView() {
         ? "border-rose-300 bg-rose-50 text-rose-950"
         : "border-slate-200 bg-slate-50 text-slate-800";
 
+  const failed = rows.filter((r) => r.available && (!signals[r.symbol] || signals[r.symbol].error));
+  const missing = rows.filter((r) => !r.available);
+
   return (
     <div className="flex flex-col gap-4">
+      <p className="rounded-md border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">
+        Signals are based on completed candles, not the live price. Scanning again updates prices, but the label and score usually stay the same until the next 1H candle closes. 2x or 3x means the same label for that many hourly candles in a row.
+      </p>
+      {!loading && rows.length > 0 && (failed.length > 0 || missing.length > 0) && (
+        <div role="alert" className="rounded-md border border-rose-300 bg-rose-50 p-3 text-xs text-rose-900">
+          <p className="font-bold">Scan incomplete: {failed.length + missing.length} of {rows.length} coins have no signal</p>
+          {failed.length > 0 && <p>Failed or not scanned: {failed.map((r) => r.name).join(", ")}. Fetch again to retry.</p>}
+          {missing.length > 0 && <p>No Bitget price: {missing.map((r) => r.name).join(", ")}.</p>}
+        </div>
+      )}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 max-w-2xl">
           <p className="text-sm text-slate-600">
@@ -332,9 +344,6 @@ export default function BitgetTickersView() {
         >
           {loading ? scanStatus || "Fetching Bitget…" : "↻ Fetch prices and signals"}
         </button>
-        <label className="text-xs text-slate-600">
-          <input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} /> Rescan every 5 min
-        </label>
       </div>
 
       {error && (
@@ -526,7 +535,7 @@ export default function BitgetTickersView() {
                   </span>
                 </div>
 
-                <CardSignal s={signals[r.symbol]} price={r.lastPrice} />
+                <CardSignal s={signals[r.symbol]} price={r.lastPrice} loading={scanning === r.symbol} />
                 <button
                   type="button"
                   aria-pressed={monitored.includes(r.symbol)}
