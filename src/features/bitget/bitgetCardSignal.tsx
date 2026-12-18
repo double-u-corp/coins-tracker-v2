@@ -97,7 +97,7 @@ export default function CardSignal({ s, price, loading, marked, onToggle }: { s?
   const bulls = frames.filter((a) => a?.direction === "Bullish").length;
   const bears = frames.filter((a) => a?.direction === "Bearish").length;
   const label = side === "MONITOR" ? `MONITOR ${s.watch!.side}` : side ?? "WAIT";
-  const cls = label === "LONG" ? "bg-emerald-600 text-white" : label === "SHORT" ? "bg-rose-600 text-white" : side === "MONITOR" ? "bg-amber-300 text-slate-900" : "bg-slate-200 text-slate-800";
+  const cls = label === "LONG" ? "bg-emerald-600 text-white" : label === "SHORT" ? "bg-rose-600 text-white" : side === "MONITOR" ? (s.watch!.side === "LONG" ? "bg-emerald-100 text-emerald-900" : "bg-rose-100 text-rose-900") : "bg-slate-200 text-slate-800";
   return (
     <div className="mt-2 rounded-md border border-slate-200 bg-white p-2 text-[11px] text-slate-700">
       <div className="flex items-center justify-between gap-2">
@@ -107,7 +107,7 @@ export default function CardSignal({ s, price, loading, marked, onToggle }: { s?
       <div className="mt-1 grid grid-cols-3 gap-1 text-center">
         {([["15m", s.m15], ["1H", s], ["4H", s.h4]] as const).map(([t, x]) => {
           const text = labelOf(x) || "rescan";
-          const tone = text === "LONG" ? "bg-emerald-600 text-white" : text === "SHORT" ? "bg-rose-600 text-white" : text.startsWith("MONITOR") ? "bg-amber-200" : "bg-slate-100";
+          const tone = text === "LONG" ? "bg-emerald-600 text-white" : text === "SHORT" ? "bg-rose-600 text-white" : text === "MONITOR LONG" ? "bg-emerald-100 text-emerald-900" : text === "MONITOR SHORT" ? "bg-rose-100 text-rose-900" : "bg-slate-100";
           return (
             <button key={t} type="button" title={x?.bias} aria-pressed={marked.includes(t)} onClick={() => onToggle(t)} className={`rounded border-2 px-1 py-1 ${marked.includes(t) ? "border-indigo-600" : "border-transparent"} ${tone}`}>
               <b className="block">{t}</b>
