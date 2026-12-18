@@ -30,11 +30,23 @@ export function labelOf(s?: SignalResult): string {
   return side === "MONITOR" ? `MONITOR ${s!.watch!.side}` : side ?? "";
 }
 
-/** The old MONITOR, LONG or SHORT result (1x included) once its label changes. */
+/** The old MONITOR, LONG or SHORT label (any timeframe) once it changes. 4H, then 1H, then 15m. */
 export function toArchive(before: SignalResult | undefined, now: SignalResult): Archived | null {
-  const label = labelOf(before);
-  if (!before || !label || label === "WAIT" || label === labelOf(now)) return null;
-  return { id: before.updatedAt ?? String(before.streakTs), label, streak: before.streak ?? 1, score: before.score, price: before.watch?.price ?? before.timeframes?.["1H"]?.close };
+  if (!before) return null;
+  const frames = [["4H", before.h4, now.h4], ["1H", before, now], ["15m", before.m15, now.m15]] as const;
+  for (const [tf, b, n] of frames) {
+    const label = labelOf(b);
+    if (!n || !label || label === "WAIT" || label === labelOf(n)) continue;
+    const one = tf === "1H";
+    return {
+      id: before.updatedAt ?? String(before.streakTs),
+      label: one ? label : `${tf} ${label}`,
+      streak: one ? before.streak ?? 1 : 0,
+      score: one ? before.score : undefined,
+      price: b?.watch?.price ?? before.timeframes?.[tf]?.close,
+    };
+  }
+  return null;
 }
 
 export function ArchiveList({ items, onDelete }: { items?: Archived[]; onDelete: (id: string) => void }) {
@@ -45,8 +57,8 @@ export function ArchiveList({ items, onDelete }: { items?: Archived[]; onDelete:
       {items.slice(0, 1).map((a) => (
         <div key={a.id} className="mt-1 flex items-start justify-between gap-2">
           <span>
-            {a.label} {a.streak}x, score {a.score ?? "—"}
-            {a.price != null && `, ${a.label.startsWith("MONITOR") ? "check" : "1H close"} ${a.price.toLocaleString(undefined, { maximumSignificantDigits: 5 })}`}
+            {a.label}{a.streak > 0 ? ` ${a.streak}x` : ""}{a.score != null && `, score ${a.score}`}
+            {a.price != null && `, ${a.label.includes("MONITOR") ? "check" : "close"} ${a.price.toLocaleString(undefined, { maximumSignificantDigits: 5 })}`}
             , {new Date(a.id).toLocaleString()}
           </span>
           <button type="button" onClick={() => onDelete(a.id)} className="font-bold text-rose-700">Delete</button>
@@ -80,7 +92,7 @@ function plan(h: Analysis, dir: 1 | -1) {
 
 const px = (n: number) => n.toLocaleString(undefined, { maximumSignificantDigits: 5 });
 
-export default function CardSignal({ s, price, loading, marked, onToggle }: { s?: SignalResult; price?: number | null; loading?: boolean; marked: string[]; onToggle: (tf: string) => void }) {
+export default function CardSignal({ s, price, loading }: { s?: SignalResult; price?: number | null; loading?: boolean }) {
   if (loading)
     return (
       <p role="status" className="mt-2 flex items-center gap-2 text-[11px] text-indigo-700">
@@ -109,11 +121,10 @@ export default function CardSignal({ s, price, loading, marked, onToggle }: { s?
           const text = labelOf(x) || "rescan";
           const tone = text === "LONG" ? "bg-emerald-600 text-white" : text === "SHORT" ? "bg-rose-600 text-white" : text === "MONITOR LONG" ? "bg-emerald-100 text-emerald-900" : text === "MONITOR SHORT" ? "bg-rose-100 text-rose-900" : "bg-slate-100";
           return (
-            <button key={t} type="button" title={x?.bias} aria-pressed={marked.includes(t)} onClick={() => onToggle(t)} className={`rounded border-2 px-1 py-1 ${marked.includes(t) ? "border-indigo-600" : "border-transparent"} ${tone}`}>
+            <span key={t} title={x?.bias} className={`rounded px-1 py-1 ${tone}`}>
               <b className="block">{t}</b>
               {text}
-              {marked.includes(t) && <span className="block text-[9px] font-bold">★ monitored</span>}
-            </button>
+            </span>
           );
         })}
       </div>
