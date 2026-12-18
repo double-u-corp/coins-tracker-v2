@@ -1,4 +1,4 @@
-import type { Analysis, Timeframe } from "@/lib/bitgetSignals";
+import { TF_MS, type Analysis, type Timeframe } from "@/lib/bitgetSignals";
 
 export type SignalResult = {
   error?: string;
@@ -110,54 +110,59 @@ export default function CardSignal({ s, price, loading }: { s?: SignalResult; pr
   const bears = frames.filter((a) => a?.direction === "Bearish").length;
   const label = side === "MONITOR" ? `MONITOR ${s.watch!.side}` : side ?? "WAIT";
   const cls = label === "LONG" ? "bg-emerald-600 text-white" : label === "SHORT" ? "bg-rose-600 text-white" : side === "MONITOR" ? (s.watch!.side === "LONG" ? "bg-emerald-100 text-emerald-900" : "bg-rose-100 text-rose-900") : "bg-slate-200 text-slate-800";
+  const chipTone = (text: string) =>
+    text === "LONG" ? "bg-emerald-600 text-white" : text === "SHORT" ? "bg-rose-600 text-white" : text === "MONITOR LONG" ? "bg-emerald-100 text-emerald-900" : text === "MONITOR SHORT" ? "bg-rose-100 text-rose-900" : "bg-slate-100";
+  const frames3 = [["15m", s.m15], ["1H", s], ["4H", s.h4]] as const;
+
+  // One line per active frame: what to check, how old the signal is, and whether the move already happened
+  const active = frames3.flatMap(([t, x]) => {
+    const label = labelOf(x);
+    const a = s.timeframes?.[t];
+    if (!label || label === "WAIT" || !a) return [];
+    const dir = label.includes("SHORT") ? -1 : 1;
+    const ready = label === "LONG" || label === "SHORT";
+    const at = x?.watch?.price;
+    const minutes = Math.max(0, Math.round((Date.now() - (a.candleTs + TF_MS[t])) / 60_000));
+    const moved = price ? ((price - a.close) * dir) : 0;
+    const late = moved > 0.5 * a.atr;
+    return [{ t, label, ready, at, minutes, late, since: price ? (price / a.close - 1) * 100 : null }];
+  });
+
   return (
     <div className="mt-2 rounded-md border border-slate-200 bg-white p-2 text-[11px] text-slate-700">
-      <div className="flex items-center justify-between gap-2">
-        <span className={`rounded px-2 py-0.5 font-extrabold ${cls}`}>{label}{side !== "WAIT" && s.streak ? ` ${s.streak}x` : ""}</span>
-        <span>score {s.score ?? "—"}, confidence {s.confidence}%</span>
-      </div>
-      <div className="mt-1 grid grid-cols-3 gap-1 text-center">
-        {([["15m", s.m15], ["1H", s], ["4H", s.h4]] as const).map(([t, x]) => {
+      <div className="grid grid-cols-3 gap-1 text-center">
+        {frames3.map(([t, x]) => {
           const text = labelOf(x) || "rescan";
-          const tone = text === "LONG" ? "bg-emerald-600 text-white" : text === "SHORT" ? "bg-rose-600 text-white" : text === "MONITOR LONG" ? "bg-emerald-100 text-emerald-900" : text === "MONITOR SHORT" ? "bg-rose-100 text-rose-900" : "bg-slate-100";
           return (
-            <span key={t} title={x?.bias} className={`rounded px-1 py-1 ${tone}`}>
+            <span key={t} className={`rounded px-1 py-1 ${chipTone(text)}`}>
               <b className="block">{t}</b>
               {text}
+              {t === "1H" && text !== "WAIT" && s.streak ? ` ${s.streak}x` : ""}
             </span>
           );
         })}
       </div>
-      <p className="mt-1">1H: {s.bias}{s.conflict ? " (timeframes conflict)" : ""}</p>
-      <p className="mt-1">Timeframes: {bulls}/4 bullish, {bears}/4 bearish</p>
-      {side === "MONITOR" && s.watch && (
-        <div className="mt-1 rounded bg-amber-50 p-1 tabular-nums">
-          <p><b>Check at {px(s.watch.price)} USDT</b>{price ? ` (${((s.watch.price / price - 1) * 100).toFixed(2)}% from last price)` : ""}</p>
-          <p>{s.watch.pullback ? "Pullback to the 1H 20 SMA" : s.watch.side === "LONG" ? "Break above the 20-hour high" : "Break below the 20-hour low"}. Scan again there. Not an entry.</p>
-        </div>
-      )}
-      {!p && side !== "MONITOR" && (
-        <p className="mt-1 text-slate-500">
-          {side === "WAIT" ? "No entry, TP or SL while waiting." : "No price levels yet: update the API and lib files, then fetch again."}
+      {active.map((f) => (
+        <p key={f.t} className="mt-1 tabular-nums">
+          <b>{f.t}</b> {f.ready ? "ready" : f.at ? `check ${px(f.at)}${price ? ` (${(Math.abs(f.at / price - 1) * 100).toFixed(2)}% away)` : ""}` : ""}
+          {" · "}signal {f.minutes < 60 ? `${f.minutes} min` : `${Math.round(f.minutes / 60)} h`} old
+          {f.since != null && `, price ${f.since >= 0 ? "+" : ""}${f.since.toFixed(2)}% since`}
+          {f.late && <b className="ml-1 rounded bg-orange-500 px-1 text-white">MOVED ALREADY</b>}
         </p>
-      )}
+      ))}
       {p && (
         <div className="mt-1 rounded bg-slate-50 p-1 tabular-nums">
-          <p><b>Entry</b> {px(p.entry)} {p.pullback ? "(wait for pullback)" : "(near last 1H close)"}</p>
-          <p><b>TP</b> {px(p.tp)}, <b>SL</b> {px(p.sl)} (USDT)</p>
-          {p.blocked && <p className="text-amber-700">TP is beyond {side === "LONG" ? "resistance" : "support"} at {px(p.wall)}</p>}
-          {side === "SHORT" && <p>On spot, use this to exit or stay out.</p>}
+          <p><b>Entry</b> {px(p.entry)}, <b>TP</b> {px(p.tp)}, <b>SL</b> {px(p.sl)} (USDT)</p>
         </div>
       )}
-      {h && (
-        <p className="mt-1 tabular-nums">
-          1H: RSI {h.rsi.toFixed(1)}, MACD {h.hist > 0 ? "bullish" : h.hist < 0 ? "bearish" : "flat"}, volume {h.volumeRatio?.toFixed(2) ?? "—"}x
-        </p>
-      )}
       <details className="mt-1">
-        <summary className="cursor-pointer">Why</summary>
+        <summary className="cursor-pointer text-slate-500">Details</summary>
+        <p>Score {s.score ?? "—"}, confidence {s.confidence}%</p>
+        <p>1H: {s.bias}{s.conflict ? " (timeframes conflict)" : ""}</p>
+        <p>{bulls}/4 bullish, {bears}/4 bearish: {Object.entries(s.timeframes ?? {}).map(([t, a]) => `${t} ${a?.direction ?? "no data"}`).join(", ")}</p>
+        {h && <p className="tabular-nums">RSI {h.rsi.toFixed(1)}, MACD {h.hist > 0 ? "bullish" : h.hist < 0 ? "bearish" : "flat"}, volume {h.volumeRatio?.toFixed(2) ?? "—"}x</p>}
         <p>{h?.reasons.join("; ") || "No 1H conditions met"}</p>
-        <p>{Object.entries(s.timeframes ?? {}).map(([t, a]) => `${t} ${a?.direction ?? "no data"}`).join(", ")}</p>
+        {p && <p>{p.pullback ? "Entry waits for a pullback to the 20 SMA. " : ""}{p.blocked ? `TP is beyond ${side === "LONG" ? "resistance" : "support"} at ${px(p.wall)}. ` : ""}{side === "SHORT" ? "On spot, use this to exit or stay out." : ""}</p>}
         {s.updatedAt && <p>Scanned {new Date(s.updatedAt).toLocaleTimeString()}</p>}
       </details>
     </div>

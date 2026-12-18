@@ -555,11 +555,9 @@ export default function BitgetTickersView() {
                 className={`rounded-xl border p-3 shadow-sm ${ranked.indexOf(r.symbol) >= 0 && ranked.indexOf(r.symbol) < 5 ? `${borderCls.replace(/\bborder-\S+/g, "")} border-purple-500` : borderCls}`}
               >
                 {checkOf(r.symbol) >= 0 && (
-                  <p className="mb-2 rounded bg-slate-900 px-2 py-1 text-[11px] font-bold text-white">
+                  <p className="mb-2 rounded bg-orange-500 px-2 py-1 text-[11px] font-bold text-white">
                     CHECK #{checkOf(r.symbol) + 1}: {checks[checkOf(r.symbol)].tf} {checks[checkOf(r.symbol)].label}
-                    {checks[checkOf(r.symbol)].at
-                      ? ` at ${checks[checkOf(r.symbol)].at!.toLocaleString(undefined, { maximumSignificantDigits: 5 })} USDT (${checks[checkOf(r.symbol)].away.toFixed(2)}% away)`
-                      : " is ready, review the entry"}
+                    {checks[checkOf(r.symbol)].at ? ` (${checks[checkOf(r.symbol)].away.toFixed(2)}% away)` : " is ready"}
                   </p>
                 )}
                 {ranked.includes(r.symbol) && (
