@@ -1,4 +1,4 @@
-import { TF_MS, type Analysis, type Timeframe } from "@/lib/bitgetSignals";
+import type { Analysis, Timeframe } from "@/lib/bitgetSignals";
 
 export type SignalResult = {
   error?: string;
@@ -39,20 +39,9 @@ export function withStreak(now: SignalResult, before?: SignalResult): SignalResu
   return { ...now, streak, streakTs: ts };
 }
 
-/** 1H levels: enter near the 20 SMA, stop 1.5 ATR away, target 2x the risk. */
-function plan(h: Analysis, dir: 1 | -1) {
-  if (h.atr == null) return null;
-  const pullback = (h.close - h.sma20) * dir > 0.5 * h.atr;
-  const entry = pullback ? h.sma20 : h.close;
-  const sl = entry - dir * 1.5 * h.atr;
-  const tp = entry + dir * 3 * h.atr;
-  const wall = dir > 0 ? h.resistance : h.support;
-  return { entry, sl, tp, wall, pullback, blocked: (tp - wall) * dir > 0 };
-}
-
 const px = (n: number) => n.toLocaleString(undefined, { maximumSignificantDigits: 5 });
 
-export default function CardSignal({ s, price, loading }: { s?: SignalResult; price?: number | null; loading?: boolean }) {
+export default function CardSignal({ s, loading }: { s?: SignalResult; loading?: boolean }) {
   if (loading)
     return (
       <p role="status" className="mt-2 flex items-center gap-2 text-[11px] text-indigo-700">
@@ -62,30 +51,19 @@ export default function CardSignal({ s, price, loading }: { s?: SignalResult; pr
     );
   if (!s) return <p className="mt-2 text-[11px] text-slate-500">No suggestion yet. Fetch to scan.</p>;
   if (s.error) return <p className="mt-2 text-[11px] text-rose-700">Signal unavailable: {s.error}</p>;
-  const h = s.timeframes?.["1H"];
-  const side = sideOf(s);
-  const p = h && (side === "LONG" || side === "SHORT") ? plan(h, side === "LONG" ? 1 : -1) : null;
-  const frames = Object.values(s.timeframes ?? {});
-  const bulls = frames.filter((a) => a?.direction === "Bullish").length;
-  const bears = frames.filter((a) => a?.direction === "Bearish").length;
-  const label = side === "MONITOR" ? `MONITOR ${s.watch!.side}` : side ?? "WAIT";
-  const cls = label === "LONG" ? "bg-emerald-600 text-white" : label === "SHORT" ? "bg-rose-600 text-white" : side === "MONITOR" ? (s.watch!.side === "LONG" ? "bg-emerald-100 text-emerald-900" : "bg-rose-100 text-rose-900") : "bg-slate-200 text-slate-800";
   const chipTone = (text: string) =>
     text === "LONG" ? "bg-emerald-600 text-white" : text === "SHORT" ? "bg-rose-600 text-white" : text === "MONITOR LONG" ? "bg-emerald-100 text-emerald-900" : text === "MONITOR SHORT" ? "bg-rose-100 text-rose-900" : "bg-slate-100";
   const frames3 = [["15m", s.m15], ["1H", s], ["4H", s.h4]] as const;
 
-  // One line per active frame: what to check, how old the signal is, and whether the move already happened
-  const active = frames3.flatMap(([t, x]) => {
+  // Suggestions: entry at the candle close, stop beyond the wick (10% of range as buffer), target 2x the risk
+  const ideas = frames3.flatMap(([t, x]) => {
+    const a: Analysis | null | undefined = s.timeframes?.[t];
     const label = labelOf(x);
-    const a = s.timeframes?.[t];
-    if (!label || label === "WAIT" || !a) return [];
-    const dir = label.includes("SHORT") ? -1 : 1;
-    const ready = label === "LONG" || label === "SHORT";
-    const at = x?.watch?.price;
-    const minutes = Math.max(0, Math.round((Date.now() - (a.candleTs + TF_MS[t])) / 60_000));
-    const moved = price ? ((price - a.close) * dir) : 0;
-    const late = moved > 0.5 * a.atr;
-    return [{ t, label, ready, at, minutes, late, since: price ? (price / a.close - 1) * 100 : null }];
+    const dir = label.includes("SHORT") ? -1 : label.includes("LONG") ? 1 : 0;
+    if (!a || a.open == null || dir === 0) return [];
+    const range = a.high - a.low;
+    const sl = dir > 0 ? a.low - 0.1 * range : a.high + 0.1 * range;
+    return [{ t, label, dir, entry: a.close, sl, tp: a.close + dir * 2 * Math.abs(a.close - sl) }];
   });
 
   return (
@@ -102,29 +80,37 @@ export default function CardSignal({ s, price, loading }: { s?: SignalResult; pr
           );
         })}
       </div>
-      {active.map((f) => (
-        <p key={f.t} className="mt-1 tabular-nums">
-          <b>{f.t}</b> {f.ready ? "ready" : f.at ? `check ${px(f.at)}${price ? ` (${(Math.abs(f.at / price - 1) * 100).toFixed(2)}% away)` : ""}` : ""}
-          {" · "}signal {f.minutes < 60 ? `${f.minutes} min` : `${Math.round(f.minutes / 60)} h`} old
-          {f.since != null && `, price ${f.since >= 0 ? "+" : ""}${f.since.toFixed(2)}% since`}
-          {f.late && <b className="ml-1 rounded bg-orange-500 px-1 text-white">MOVED ALREADY</b>}
-        </p>
-      ))}
-      {p && (
-        <div className="mt-1 rounded bg-slate-50 p-1 tabular-nums">
-          <p><b>Entry</b> {px(p.entry)}, <b>TP</b> {px(p.tp)}, <b>SL</b> {px(p.sl)} (USDT)</p>
+      <p className="mt-1 text-[10px] text-slate-500">Last completed candle: open → close</p>
+      {frames3.map(([t]) => {
+        const a: Analysis | null | undefined = s.timeframes?.[t];
+        if (!a || a.open == null) return <p key={t} className="mt-1"><b>{t}</b> rescan to load candle</p>;
+        const range = a.high - a.low;
+        const wick = (n: number) => (range > 0 ? Math.round((n / range) * 100) : 0);
+        const up = a.close >= a.open;
+        return (
+          <p key={t} className="mt-1 tabular-nums">
+            <b>{t}</b>{" "}
+            <span className={up ? "font-bold text-emerald-700" : "font-bold text-rose-700"}>
+              {px(a.open)} → {px(a.close)} ({((a.close / a.open - 1) * 100).toFixed(2)}%)
+            </span>
+            {" · "}H {px(a.high)} L {px(a.low)} · wick ↑{wick(a.high - Math.max(a.open, a.close))}% ↓{wick(Math.min(a.open, a.close) - a.low)}%
+          </p>
+        );
+      })}
+      {ideas.length > 0 && (
+        <div className="mt-2 rounded border border-dashed border-slate-400 bg-slate-50 p-2">
+          <p className="text-[10px] font-bold uppercase text-slate-500">Suggestion · not part of the analysis</p>
+          {ideas.map((i) => (
+            <div key={i.t} className="mt-1 tabular-nums">
+              <p className={i.dir > 0 ? "font-bold text-emerald-800" : "font-bold text-rose-800"}>
+                {i.t} {i.label}{i.label.startsWith("MONITOR") ? " (only if it triggers)" : ""}
+              </p>
+              <p>Entry {px(i.entry)} · SL {px(i.sl)} · TP {px(i.tp)} (2:1)</p>
+            </div>
+          ))}
+          <p className="mt-1 text-[10px] text-slate-500">Entry = candle close. SL just beyond the wick. TP = 2x the risk.</p>
         </div>
       )}
-      <details className="mt-1">
-        <summary className="cursor-pointer text-slate-500">Details</summary>
-        <p>Score {s.score ?? "—"}, confidence {s.confidence}%</p>
-        <p>1H: {s.bias}{s.conflict ? " (timeframes conflict)" : ""}</p>
-        <p>{bulls}/{frames.filter(Boolean).length} bullish, {bears}/{frames.filter(Boolean).length} bearish: {Object.entries(s.timeframes ?? {}).map(([t, a]) => `${t} ${a?.direction ?? "no data"}`).join(", ")}</p>
-        {h && <p className="tabular-nums">RSI {h.rsi.toFixed(1)}, MACD {h.hist > 0 ? "bullish" : h.hist < 0 ? "bearish" : "flat"}, volume {h.volumeRatio?.toFixed(2) ?? "—"}x</p>}
-        <p>{h?.reasons.join("; ") || "No 1H conditions met"}</p>
-        {p && <p>{p.pullback ? "Entry waits for a pullback to the 20 SMA. " : ""}{p.blocked ? `TP is beyond ${side === "LONG" ? "resistance" : "support"} at ${px(p.wall)}. ` : ""}{side === "SHORT" ? "On spot, use this to exit or stay out." : ""}</p>}
-        {s.updatedAt && <p>Scanned {new Date(s.updatedAt).toLocaleTimeString()}</p>}
-      </details>
     </div>
   );
 }

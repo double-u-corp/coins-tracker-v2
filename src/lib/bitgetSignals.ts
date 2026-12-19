@@ -1,4 +1,4 @@
-export type Candle = { ts: number; high: number; low: number; close: number; volume: number };
+export type Candle = { ts: number; open: number; high: number; low: number; close: number; volume: number };
 export const TIMEFRAMES = ["15m", "1H", "4H", "1D", "3D"] as const;
 export type Timeframe = (typeof TIMEFRAMES)[number];
 export const TF_MS: Record<Timeframe, number> = { "15m": 9e5, "1H": 36e5, "4H": 144e5, "1D": 864e5, "3D": 2592e5 };
@@ -12,7 +12,7 @@ export function aggregate3D(daily: Candle[]): Candle[] {
   }
   return [...groups.values()]
     .filter((g) => g.length === 3)
-    .map((g) => ({ ts: g[0].ts, high: Math.max(...g.map((x) => x.high)), low: Math.min(...g.map((x) => x.low)), close: g[2].close, volume: g.reduce((s, x) => s + x.volume, 0) }));
+    .map((g) => ({ ts: g[0].ts, open: g[0].open, high: Math.max(...g.map((x) => x.high)), low: Math.min(...g.map((x) => x.low)), close: g[2].close, volume: g.reduce((s, x) => s + x.volume, 0) }));
 }
 
 /** EMA seeded with the SMA of the first n values; result starts at input index n-1. */
@@ -76,7 +76,7 @@ export function analyze(candles: Candle[]) {
   const resistance = Math.max(...recent.map((x) => x.high));
   const smaBefore = candles.slice(-25, -5).reduce((s, x) => s + x.close, 0) / 20;
   const smaUp = last.close > sma20 && sma20 > smaBefore; // above a rising 20 SMA
-  return { close: last.close, sma20, smaUp, atr, support, resistance, score, reasons, direction, rsi: r, ...m, volume: last.volume, avgVolume: avgVol, volumeRatio: ratio, candleTs: last.ts };
+  return { open: last.open, high: last.high, low: last.low, close: last.close, sma20, smaUp, atr, support, resistance, score, reasons, direction, rsi: r, ...m, volume: last.volume, avgVolume: avgVol, volumeRatio: ratio, candleTs: last.ts };
 }
 
 export type Analysis = NonNullable<ReturnType<typeof analyze>>;

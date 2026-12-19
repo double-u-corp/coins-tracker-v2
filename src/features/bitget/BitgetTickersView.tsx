@@ -1,6 +1,5 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import PositionCalculator from "./PositionCalculator";
 import CardSignal, { labelOf, withStreak, type SignalResult } from "./BitgetCardSignal";
 
 const STORAGE_KEY = "bitget-tickers-v1";
@@ -94,7 +93,6 @@ export default function BitgetTickersView() {
   const [whale, setWhale] = useState<{ h4: number | null; d1: number | null } | null>(null);
   const [sideFilter, setSideFilter] = useState("all");
   const [scanning, setScanning] = useState<string | null>(null);
-  const [picked, setPicked] = useState<string | null>(null);
   const [scanStatus, setScanStatus] = useState("");
   const busy = useRef(false);
   const [now, setNow] = useState(() => Date.now());
@@ -594,9 +592,6 @@ export default function BitgetTickersView() {
             return (
               <div
                 key={r.symbol}
-                onClick={(ev) => {
-                  if (!(ev.target as HTMLElement).closest("button,summary,details,input,a")) setPicked(r.symbol);
-                }}
                 className={`rounded-xl border p-3 shadow-sm ${ranked.indexOf(r.symbol) >= 0 && ranked.indexOf(r.symbol) < 5 ? `${borderCls.replace(/\bborder-\S+/g, "")} border-purple-500` : borderCls}`}
               >
                 <div className="flex items-start justify-between gap-2">
@@ -649,18 +644,15 @@ export default function BitgetTickersView() {
                   <span className="text-xs font-semibold text-teal-700">
                     {pctMode !== "24h" ? "since last check" : "24h Bitget"}
                     {r.price24hPcnt != null && pctMode !== "24h" && (
-                      <span className="ml-1 text-teal-700">
+                      <span className={`ml-1 ${r.price24hPcnt < 0 ? "font-bold text-rose-600" : "text-teal-700"}`}>
                         · 24h {formatPct(r.price24hPcnt)}
                       </span>
                     )}
                   </span>
                 </div>
 
-                <CardSignal s={signals[r.symbol]} price={r.lastPrice} loading={scanning === r.symbol}
+                <CardSignal s={signals[r.symbol]} loading={scanning === r.symbol}
                 />
-                <button type="button" aria-expanded={picked === r.symbol} onClick={() => setPicked(picked === r.symbol ? null : r.symbol)} className="mt-2 w-full rounded-md bg-slate-800 py-1 text-[11px] font-bold text-white">
-                  Calculate size
-                </button>
                 <div className="mt-2 grid grid-cols-3 gap-1">
                   {([["sup3d", "3D Support"], ["rsi", "RSI Oversold"], ["sma", "SMA Up"]] as const).map(([k, text]) => {
                     const on = monitored.includes(`${r.symbol}:${k}`);
@@ -681,9 +673,6 @@ export default function BitgetTickersView() {
                   <p className="mt-1 text-[11px] text-slate-600">
                     3D support {signals[r.symbol].timeframes!["3D"]!.support.toLocaleString(undefined, { maximumSignificantDigits: 5 })} USDT ({((r.lastPrice / signals[r.symbol].timeframes!["3D"]!.support - 1) * 100).toFixed(1)}% above)
                   </p>
-                )}
-                {picked === r.symbol && (
-                  <PositionCalculator name={r.name} price={r.lastPrice} signal={signals[r.symbol]} label={labelOf(signals[r.symbol])} onClose={() => setPicked(null)} />
                 )}
               </div>
             );

@@ -20,7 +20,7 @@ async function getCandles(symbol: string, tf: Timeframe): Promise<Candle[]> {
     }
     const byTs = new Map<number, Candle>();
     for (const k of j.data as string[][]) {
-      const c = { ts: Number(k[0]), high: Number(k[2]), low: Number(k[3]), close: Number(k[4]), volume: Number(k[5]) };
+      const c = { ts: Number(k[0]), open: Number(k[1]), high: Number(k[2]), low: Number(k[3]), close: Number(k[4]), volume: Number(k[5]) };
       if (c.close > 0 && Number.isFinite(c.volume) && c.ts + TF_MS[tf] <= Date.now()) byTs.set(c.ts, c);
     }
     const candles = [...byTs.values()].sort((a, b) => a.ts - b.ts);
