@@ -697,8 +697,9 @@ export async function runHomeMonitorScan(): Promise<HomeMonitorSnapshot> {
     coinCount: active.length,
     // Preserve first priceAtScan + bump stayCount when coin was on last board
     nearSupport: applyStreak(near, prevMap), // all near-support hits (not top-8 only)
-    fastPump: [] /* deprecated: weekly Timing soft/hot windows */,
-    rsiOversold: applyStreak(rsiHits.slice(0, 8), prevMap),
+    // All hits (not top-8): Monitor board filters by label
+    fastPump: applyStreak(pump, prevMap), // above 20 SMA + same-day / quick lift (short-watch)
+    rsiOversold: applyStreak(rsiHits, prevMap),
     nearSma20: applyStreak(smaHits.slice(0, 8), prevMap),
     longBias: applyStreak(longHits.slice(0, 8), prevMap),
     // Bullish = same Spot LONG list (explicit category for filters)

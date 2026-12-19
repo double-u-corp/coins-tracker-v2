@@ -1,10 +1,18 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { formatPhp } from "@/lib/format";
-import type { HomeMonitorSnapshot, NearSupportHit } from "@/lib/homeMonitorScan";
+import type {
+  FastPumpHit,
+  HomeMonitorSnapshot,
+  NearSupportHit,
+  RsiOversoldHit,
+} from "@/lib/homeMonitorScan";
 import { compareByTier } from "@/lib/coinPriorityTiers";
+import { buildCoinNewsResearchPrompt } from "@/lib/coinNewsResearchPrompt";
 
 type CoinPx = { symbol: string; name?: string; currentPrice?: number | null };
+
+type TagId = "support" | "rsi" | "pump";
 
 type BoardRow = {
   symbol: string;
@@ -12,9 +20,27 @@ type BoardRow = {
   priceAtScan: number | null;
   now: number | null;
   detail: string | null;
-  nearSupport: boolean;
+  tags: TagId[];
   stayCount: number;
-  positionPct?: number;
+  /** Fast-pump extras for short-watch */
+  oneDayLiftPct?: number;
+  extensionPct?: number;
+  rsi?: number;
+};
+
+const TAG_META: Record<TagId, { label: string; className: string }> = {
+  support: {
+    label: "30d support",
+    className: "border-violet-300 bg-violet-100 text-violet-900",
+  },
+  rsi: {
+    label: "RSI oversold",
+    className: "border-sky-300 bg-sky-100 text-sky-900",
+  },
+  pump: {
+    label: "Above SMA · day pump",
+    className: "border-rose-300 bg-rose-100 text-rose-900",
+  },
 };
 
 function pctChange(atScan: number, now: number | null | undefined): number | null {
@@ -22,71 +48,61 @@ function pctChange(atScan: number, now: number | null | undefined): number | nul
   return ((now - atScan) / atScan) * 100;
 }
 
-function buildEntryMonitorPrompt(rows: BoardRow[], filter: "All" | "support"): string {
-  const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Manila" });
-  const lines: string[] = [];
-  lines.push(
-    `You are a neutral crypto research assistant (Philippines PHP context).`
-  );
-  lines.push(`Analysis date (Manila): **${today}**.`);
-  lines.push(``);
-  lines.push(`## Task`);
-  lines.push(
-    `Gather **verified news, events, unlocks, listings/delistings, upgrades, and security items** for the coins below.`
-  );
-  lines.push(
-    `Windows: **past ~30 days**, **present / ~72h**, and **next ~30 days**. Security: last ~90 days if still relevant.`
-  );
-  lines.push(`Do **not** invent prices or dates. Neutral only — no forced buy/sell.`);
-  lines.push(``);
-  lines.push(
-    `## Filter applied in app: **${filter === "support" ? "30d support only" : "All monitored coins"}**`
-  );
-  lines.push(`## Coins (${rows.length})`);
+function buildEntryMonitorPrompt(
+  rows: BoardRow[],
+  selected: TagId[]
+): string {
+  const filterLabel =
+    selected.length === 0
+      ? "All monitored"
+      : selected.map((id) => TAG_META[id].label).join(" + ");
+
+  const coins = rows.map((r) => ({ symbol: r.symbol, name: r.name }));
+  const extraContext: string[] = [
+    `Monitor filter: **${filterLabel}** (${rows.length} coin(s)).`,
+  ];
   for (const r of rows) {
-    const base = r.name || r.symbol.replace(/PHP$/i, "");
-    const tag = r.nearSupport ? " · 30d support" : "";
-    const px =
-      r.now != null && Number.isFinite(r.now)
-        ? ` · now ~${r.now}`
-        : r.priceAtScan != null
-          ? ` · scan ~${r.priceAtScan}`
-          : "";
-    const det = r.detail ? ` — ${r.detail}` : "";
-    lines.push(`- **${base}** (${r.symbol})${tag}${px}${det}`);
+    const tags = r.tags.map((tg) => TAG_META[tg].label).join(", ");
+    const bits: string[] = [];
+    if (tags) bits.push(tags);
+    if (r.detail) bits.push(r.detail);
+    if (r.oneDayLiftPct != null) {
+      bits.push(
+        `day lift ${r.oneDayLiftPct >= 0 ? "+" : ""}${r.oneDayLiftPct.toFixed(1)}%` +
+          (r.extensionPct != null
+            ? ` · ${r.extensionPct >= 0 ? "+" : ""}${r.extensionPct.toFixed(1)}% vs 20 SMA`
+            : "")
+      );
+    }
+    if (r.rsi != null) bits.push(`RSI ${r.rsi.toFixed(0)}`);
+    if (r.now != null) bits.push(`now ~${r.now}`);
+    extraContext.push(
+      `${r.name || r.symbol} (${r.symbol})${bits.length ? " — " + bits.join(" · ") : ""}`
+    );
   }
-  lines.push(``);
-  lines.push(`## Output`);
-  lines.push(`1. Short neutral notes per coin or group.`);
-  lines.push(
-    `2. For every dated catalyst one line exactly:`
-  );
-  lines.push(
-    `- **Watch date:** YYYY-MM-DD · unlock|delisting|event|integration|listing|hardfork · BASE short detail`
-  );
-  lines.push(`3. End with fenced markdown:`);
-  lines.push("```markdown");
-  lines.push(`## Coin research · ${today} (Manila)`);
-  lines.push(`- **Agent:** Spot Trading Desk AI (name your model)`);
-  lines.push(`- **Prompt:** Monitor · entry research (${filter === "support" ? "30d support" : "all"})`);
-  lines.push(
-    `- **Coins covered:** ${rows.map((r) => (r.name || r.symbol.replace(/PHP$/i, "")).toUpperCase()).join(", ") || "…"}`
-  );
-  lines.push(`- **Watch date:** …`);
-  lines.push(`- **Notes:** …`);
-  lines.push("```");
-  return lines.join("\n");
+  if (selected.includes("pump")) {
+    extraContext.push(
+      "These names screened as above 20 SMA with a same-day / quick lift — research only; do not prescribe leverage or short size."
+    );
+  }
+
+  return buildCoinNewsResearchPrompt({
+    coins,
+    mode: "board",
+    promptLabel: `Monitor · ${filterLabel}`,
+    extraContext,
+  });
 }
 
 /**
- * Monitor board: all tracked coins; label **30d support** when scan marks them.
- * Entry prompt follows the active filter (All / 30d support).
+ * Monitor board: all tracked coins.
+ * Labels: 30d support · RSI oversold · Above SMA · day pump (short-watch).
+ * Entry prompt follows selected filter(s). Multi-select = must match all (e.g. RSI + 30d support).
  */
 export default function HomeMonitorBoard({
   universe,
 }: {
   universe: CoinPx[];
-  /** @deprecated kept for call-site compat */
   watchPlanCoins?: CoinPx[];
   onSnapshot?: (snap: HomeMonitorSnapshot | null) => void;
 }) {
@@ -95,7 +111,8 @@ export default function HomeMonitorBoard({
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [promptCopied, setPromptCopied] = useState(false);
-  const [tagFilter, setTagFilter] = useState<"All" | "support">("All");
+  /** Empty = All. Multi-select: coin must match every selected tag (AND). */
+  const [selectedTags, setSelectedTags] = useState<TagId[]>([]);
 
   const trackedUniverse = useMemo(
     () =>
@@ -108,35 +125,73 @@ export default function HomeMonitorBoard({
 
   const supportBySym = useMemo(() => {
     const m = new Map<string, NearSupportHit>();
-    for (const h of snap?.nearSupport || []) {
-      m.set(h.symbol.toUpperCase(), h);
-    }
+    for (const h of snap?.nearSupport || []) m.set(h.symbol.toUpperCase(), h);
+    return m;
+  }, [snap]);
+
+  const rsiBySym = useMemo(() => {
+    const m = new Map<string, RsiOversoldHit>();
+    for (const h of snap?.rsiOversold || []) m.set(h.symbol.toUpperCase(), h);
+    return m;
+  }, [snap]);
+
+  const pumpBySym = useMemo(() => {
+    const m = new Map<string, FastPumpHit>();
+    for (const h of snap?.fastPump || []) m.set(h.symbol.toUpperCase(), h);
     return m;
   }, [snap]);
 
   const rows = useMemo((): BoardRow[] => {
     return trackedUniverse.map((c) => {
       const sym = (c.symbol || "").toUpperCase();
-      const hit = supportBySym.get(sym);
+      const ns = supportBySym.get(sym);
+      const rs = rsiBySym.get(sym);
+      const fp = pumpBySym.get(sym);
+      const tags: TagId[] = [];
+      if (ns) tags.push("support");
+      if (rs) tags.push("rsi");
+      if (fp) tags.push("pump");
+
+      const details = [ns?.detail, rs?.detail, fp?.detail].filter(Boolean) as string[];
+      const priceAtScan =
+        fp?.priceAtScan ?? rs?.priceAtScan ?? ns?.priceAtScan ?? null;
+      const stayCount = Math.max(
+        1,
+        fp?.stayCount ?? 1,
+        rs?.stayCount ?? 1,
+        ns?.stayCount ?? 1
+      );
+
       return {
         symbol: sym,
         name: c.name || sym.replace(/PHP$/i, ""),
-        priceAtScan: hit?.priceAtScan ?? null,
+        priceAtScan,
         now: c.currentPrice ?? null,
-        detail: hit?.detail ?? null,
-        nearSupport: !!hit,
-        stayCount: Math.max(1, hit?.stayCount ?? 1),
-        positionPct: hit?.positionPct,
+        detail: details.length ? details.join(" · ") : null,
+        tags,
+        stayCount,
+        oneDayLiftPct: fp?.oneDayLiftPct,
+        extensionPct: fp?.extensionPct,
+        rsi: rs?.rsi,
       };
     });
-  }, [trackedUniverse, supportBySym]);
+  }, [trackedUniverse, supportBySym, rsiBySym, pumpBySym]);
 
   const filtered = useMemo(() => {
-    if (tagFilter === "support") return rows.filter((r) => r.nearSupport);
-    return rows;
-  }, [rows, tagFilter]);
+    if (selectedTags.length === 0) return rows;
+    // AND: must have every selected label
+    return rows.filter((r) => selectedTags.every((t) => r.tags.includes(t)));
+  }, [rows, selectedTags]);
 
-  const nSupport = rows.filter((r) => r.nearSupport).length;
+  const toggleTag = (id: TagId) => {
+    setSelectedTags((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  };
+
+  const nSupport = rows.filter((r) => r.tags.includes("support")).length;
+  const nRsi = rows.filter((r) => r.tags.includes("rsi")).length;
+  const nPump = rows.filter((r) => r.tags.includes("pump")).length;
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -172,21 +227,30 @@ export default function HomeMonitorBoard({
     }
   };
 
+  const filterChips: { id: TagId; label: string }[] = [
+    { id: "support", label: `30d support (${nSupport})` },
+    { id: "rsi", label: `RSI oversold (${nRsi})` },
+    { id: "pump", label: `Above SMA · day pump (${nPump})` },
+  ];
+
   return (
     <section className="mb-6 rounded-xl border border-indigo-100 bg-white p-4 shadow-sm space-y-3">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
           <h2 className="text-base font-extrabold text-indigo-950">Monitor board</h2>
           <p className="text-[11px] text-slate-500 max-w-xl">
-            All monitored coins. Label{" "}
-            <span className="font-semibold">30d support</span> when the last scan marks
-            them near range support. Entry prompt follows the active filter. No short/long
-            plans here — use Bitget scan for that.
+            All monitored coins. Labels from last scan:{" "}
+            <span className="font-semibold">30d support</span>,{" "}
+            <span className="font-semibold">RSI oversold</span>,{" "}
+            <span className="font-semibold">Above SMA · day pump</span> (same-day /
+            quick lift above 20 SMA — short-watch, not a trade signal). Entry prompt
+            follows selected filter(s). Multi-select = must match all (e.g. RSI + 30d support).
           </p>
           {snap?.scannedAt && (
             <p className="mt-1 text-[11px] font-bold text-indigo-800">
               Last run: {snap.scannedAtManila || new Date(snap.scannedAt).toLocaleString()} ·{" "}
-              {snap.coinCount ?? "—"} coins scanned · {nSupport} near support
+              {snap.coinCount ?? "—"} scanned · support {nSupport} · RSI {nRsi} · pump{" "}
+              {nPump}
             </p>
           )}
         </div>
@@ -195,7 +259,7 @@ export default function HomeMonitorBoard({
             type="button"
             disabled={running || filtered.length === 0}
             onClick={async () => {
-              const text = buildEntryMonitorPrompt(filtered, tagFilter);
+              const text = buildEntryMonitorPrompt(filtered, selectedTags);
               try {
                 await navigator.clipboard.writeText(text);
                 setPromptCopied(true);
@@ -219,24 +283,29 @@ export default function HomeMonitorBoard({
         </div>
       </div>
 
-      {error && (
-        <p className="text-xs font-semibold text-rose-600">{error}</p>
-      )}
+      {error && <p className="text-xs font-semibold text-rose-600">{error}</p>}
 
-      <div className="flex flex-wrap gap-1.5">
-        {(
-          [
-            { id: "All" as const, label: `All (${rows.length})` },
-            { id: "support" as const, label: `30d support (${nSupport})` },
-          ] as const
-        ).map((f) => {
-          const active = tagFilter === f.id;
+      <div className="flex flex-wrap items-center gap-1.5">
+        <button
+          type="button"
+          aria-pressed={selectedTags.length === 0}
+          onClick={() => setSelectedTags([])}
+          className={`rounded-full border px-2.5 py-1 text-[11px] font-bold transition ${
+            selectedTags.length === 0
+              ? "border-indigo-600 bg-indigo-600 text-white"
+              : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+          }`}
+        >
+          All ({rows.length})
+        </button>
+        {filterChips.map((f) => {
+          const active = selectedTags.includes(f.id);
           return (
             <button
               key={f.id}
               type="button"
               aria-pressed={active}
-              onClick={() => setTagFilter(f.id)}
+              onClick={() => toggleTag(f.id)}
               className={`rounded-full border px-2.5 py-1 text-[11px] font-bold transition ${
                 active
                   ? "border-indigo-600 bg-indigo-600 text-white"
@@ -247,23 +316,27 @@ export default function HomeMonitorBoard({
             </button>
           );
         })}
+        {selectedTags.length > 0 && (
+          <span className="text-[10px] font-semibold text-slate-500">
+            Showing {filtered.length} · must match all selected
+          </span>
+        )}
       </div>
 
       {loading ? (
         <p className="text-xs text-slate-500">Loading snapshot…</p>
       ) : filtered.length === 0 ? (
         <p className="text-xs text-slate-500">
-          {tagFilter === "support"
-            ? "No 30d-support hits in the last scan. Run monitor scan or switch to All."
-            : "No monitored coins."}
+          {selectedTags.length === 0
+            ? "No monitored coins."
+            : "No coins match all selected labels. Clear a filter or run monitor scan."}
         </p>
       ) : (
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {filtered.map((r) => {
             const scan = r.priceAtScan;
             const now = r.now;
-            const ch =
-              scan != null && scan > 0 ? pctChange(scan, now) : null;
+            const ch = scan != null && scan > 0 ? pctChange(scan, now) : null;
             const up = ch != null && ch >= 0;
             return (
               <div
@@ -279,15 +352,35 @@ export default function HomeMonitorBoard({
                       </span>
                     </div>
                     <div className="mt-1 flex flex-wrap gap-1">
-                      {r.nearSupport && (
-                        <span className="rounded-full border border-violet-300 bg-violet-100 px-1.5 py-0.5 text-[10px] font-bold text-violet-900">
-                          30d support
-                          {r.stayCount >= 2 ? ` · ${r.stayCount}×` : ""}
-                        </span>
-                      )}
+                      {r.tags.map((t) => {
+                        const meta = TAG_META[t];
+                        const stay =
+                          r.stayCount >= 2 && t === r.tags[0]
+                            ? ` · ${r.stayCount}×`
+                            : "";
+                        return (
+                          <span
+                            key={t}
+                            className={`rounded-full border px-1.5 py-0.5 text-[10px] font-bold ${meta.className}`}
+                          >
+                            {meta.label}
+                            {stay}
+                          </span>
+                        );
+                      })}
                     </div>
                     {r.detail && (
                       <p className="mt-1 text-[11px] leading-snug text-slate-600">{r.detail}</p>
+                    )}
+                    {r.tags.includes("pump") && r.oneDayLiftPct != null && (
+                      <p className="mt-0.5 text-[10px] font-semibold text-rose-800">
+                        Day lift {r.oneDayLiftPct >= 0 ? "+" : ""}
+                        {r.oneDayLiftPct.toFixed(1)}%
+                        {r.extensionPct != null
+                          ? ` · ${r.extensionPct >= 0 ? "+" : ""}${r.extensionPct.toFixed(1)}% vs 20 SMA`
+                          : ""}
+                        {" · "}short-watch only
+                      </p>
                     )}
                   </div>
                   <Link
