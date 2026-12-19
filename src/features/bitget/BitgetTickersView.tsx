@@ -226,6 +226,7 @@ export default function BitgetTickersView() {
   };
 
   const showGroup = (f: "up" | "down" | "flat") => {
+    if (pctFilter === f) return setPctFilter("all"); // tap again to show everything
     clearFilters();
     if (pctMode === "24h") setPctMode("24h");
     setPctFilter(f);
@@ -344,7 +345,7 @@ export default function BitgetTickersView() {
     const [h1, h4, d1] = [breadth("1H"), breadth("4H"), breadth("1D")];
     if (!h1.n) {
       const label = summary.flow === "Bullish lean" ? "Bullish" : summary.flow === "Bearish lean" ? "Bearish" : "Mixed";
-      return { label, detail: "price moves only, scan signals for a full read" };
+      return { label, lines: ["Price moves only. Scan signals for a full read."] };
     }
     const priced = rows.filter((r) => r.price24hPcnt != null);
     const b24 = priced.length ? priced.reduce((sum, r) => sum + Math.sign(r.price24hPcnt as number), 0) / priced.length : 0;
@@ -354,7 +355,10 @@ export default function BitgetTickersView() {
     const score = (b24 + h1.score + h4.score + d1.score) / 4 + anchor;
     return {
       label: score >= 0.2 ? "Bullish" : score <= -0.2 ? "Bearish" : "Mixed",
-      detail: `4H ${h4.bull} bullish / ${h4.bear} bearish · 1D ${d1.bull} / ${d1.bear} · BTC 4H ${btcDir("4H")}, 1D ${btcDir("1D")}`,
+      lines: [
+        ...[h1, h4, d1].map((x, i) => `${["1H", "4H", "1D"][i]}: ${x.bull} bullish / ${x.bear} bearish / ${x.n - x.bull - x.bear} mixed`),
+        `BTC: 4H ${btcDir("4H")}, 1D ${btcDir("1D")}`,
+      ],
     };
   })();
   const whaleText = (n: number | null | undefined) => (n == null ? "n/a" : `net ${n >= 0 ? "buying" : "selling"} ${Math.abs(n).toFixed(1)}%`);
@@ -479,18 +483,21 @@ export default function BitgetTickersView() {
               type="button"
               aria-pressed={pctFilter === f}
               onClick={() => showGroup(f)}
-              className={`rounded-md border px-3 py-1 text-sm font-extrabold ${pctFilter === f ? "border-indigo-600 bg-indigo-600 text-white" : "border-slate-300 bg-white text-slate-800"}`}
+              className={`cursor-pointer rounded-md border px-3 py-1 text-sm font-extrabold ${pctFilter === f ? "border-indigo-600 bg-indigo-600 text-white" : "border-slate-300 bg-white text-slate-800"}`}
             >
               {text}
             </button>
           ))}
           <span className="self-center text-sm font-extrabold uppercase">Market: {mood.label}</span>
         </div>
-        <p className="mt-1 text-[12px] font-medium opacity-90">
-          {summary.available}/{summary.total} pairs found on Bitget · {mood.detail}
-          {whale ? ` · BTC whale flow 4h ${whaleText(whale.h4)}, 1d ${whaleText(whale.d1)}` : ""}
-          . Not a trade signal.
-        </p>
+        <ul className="mt-1 space-y-0.5 text-[12px] font-medium opacity-90">
+          <li>{summary.available}/{summary.total} pairs found on Bitget</li>
+          {mood.lines.map((line) => (
+            <li key={line}>{line}</li>
+          ))}
+          {whale && <li>BTC whale flow: 4h {whaleText(whale.h4)}, 1d {whaleText(whale.d1)}</li>}
+          <li>Not a trade signal. Tap up, down or flat to list those coins; tap again to clear.</li>
+        </ul>
       </div>
 
       {/* Filters */}
