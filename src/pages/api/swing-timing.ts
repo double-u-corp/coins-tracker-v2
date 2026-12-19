@@ -1,5 +1,6 @@
 import type { NextApiRequest, NextApiResponse } from "next";
 import prisma from "@/lib/prisma";
+import { isOlderThanLastPoll } from "@/lib/pollWindowCache";
 
 /** Cron slots (Manila local hour) — matches Home next-run schedule. */
 const SLOT_HOURS = [2, 5, 8, 11, 14, 17, 20, 23] as const;
@@ -200,6 +201,8 @@ type ResponseBody = {
   /** 10+ rotation lines for this window only — Home activity Did-you-know pool */
   didYouKnow: string[];
   fromCache?: boolean;
+  /** True when cache is older than last completed Manila poll */
+  stale?: boolean;
   cacheUpdatedAt?: string | null;
 };
 
@@ -297,12 +300,14 @@ export default async function handler(
           Array.isArray(parsed.didYouKnow) &&
           parsed.didYouKnow.length >= 5
         ) {
+          const cacheUpdatedAt =
+              cached.updatedAt?.toISOString?.() ?? cached.createdAt?.toISOString?.() ?? null;
           return res.status(200).json({
             ...parsed,
             days,
             fromCache: true,
-            cacheUpdatedAt:
-              cached.updatedAt?.toISOString?.() ?? cached.createdAt?.toISOString?.() ?? null,
+            stale: isOlderThanLastPoll(cacheUpdatedAt),
+            cacheUpdatedAt,
           });
         }
         // Stale / incomplete cache → fall through only when force; without force return empty tips hint

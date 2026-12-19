@@ -1,6 +1,7 @@
 import type { NextApiRequest, NextApiResponse } from "next";
 import prisma from "@/lib/prisma";
 import { isHiddenFromManage } from "@/lib/coinPriorityTiers";
+import { isOlderThanLastPoll } from "@/lib/pollWindowCache";
 
 /** Manila cron poll hours (local). */
 const SLOT_HOURS = [2, 5, 8, 11, 14, 17, 20, 23] as const;
@@ -133,7 +134,14 @@ export default async function handler(
       const log = await prisma.catalystLog.findUnique({ where: { promptId: CACHE_ID } });
       if (log?.response) {
         const cached = JSON.parse(log.response) as OkResponse & { cachedAt?: string };
-        if (cached && (Array.isArray(cached.leanUp) || Array.isArray(cached.days))) {
+        const cacheTs = cached?.cachedAt || log.updatedAt?.toISOString?.() || log.createdAt?.toISOString?.();
+        // Recompute after each completed Manila poll so numbers move with 3h data
+        const stale = isOlderThanLastPoll(cacheTs);
+        if (
+          !stale &&
+          cached &&
+          (Array.isArray(cached.leanUp) || Array.isArray(cached.days))
+        ) {
           res.setHeader("Cache-Control", "private, max-age=60");
           res.setHeader("X-Calendar-Cache", "hit");
           return res.status(200).json(cached);

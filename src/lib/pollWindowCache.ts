@@ -149,3 +149,23 @@ export function clearPollWindowCache(): void {
     /* ignore */
   }
 }
+
+/** Remove one key or all keys under our prefix (for manual Refresh). */
+export function clearPollCache(key?: string): void {
+  const s = storage();
+  if (!s) return;
+  try {
+    if (key) {
+      s.removeItem(PREFIX + key);
+      return;
+    }
+    const toRemove: string[] = [];
+    for (let i = 0; i < s.length; i++) {
+      const k = s.key(i);
+      if (k && k.startsWith(PREFIX)) toRemove.push(k);
+    }
+    for (const k of toRemove) s.removeItem(k);
+  } catch {
+    /* ignore */
+  }
+}

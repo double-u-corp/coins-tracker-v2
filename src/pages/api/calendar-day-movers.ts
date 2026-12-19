@@ -1,6 +1,7 @@
 import type { NextApiRequest, NextApiResponse } from "next";
 import prisma from "@/lib/prisma";
 import { isHiddenFromManage } from "@/lib/coinPriorityTiers";
+import { isOlderThanLastPoll } from "@/lib/pollWindowCache";
 
 const SKIP_BASE = new Set(["BTC", "ETH", "XAUT"]);
 
@@ -81,7 +82,9 @@ export default async function handler(
       const log = await prisma.catalystLog.findUnique({ where: { promptId: CACHE_ID } });
       if (log?.response) {
         const cached = JSON.parse(log.response) as OkResponse & { cachedAt?: string };
-        if (cached?.days && Array.isArray(cached.days)) {
+        const cacheTs = cached?.cachedAt || log.updatedAt?.toISOString?.() || log.createdAt?.toISOString?.();
+        const stale = isOlderThanLastPoll(cacheTs);
+        if (!stale && cached?.days && Array.isArray(cached.days)) {
           res.setHeader("Cache-Control", "private, max-age=60");
           res.setHeader("X-Calendar-Cache", "hit");
           return res.status(200).json(cached);

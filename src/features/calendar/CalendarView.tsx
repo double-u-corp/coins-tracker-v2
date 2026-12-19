@@ -144,6 +144,7 @@ export default function CalendarView() {
     intradayPoints,
     loading,
     error,
+    refreshCalendar,
   } = useCalendarLogic();
 
   const [marketSortBy, setMarketSortBy] = useState<string>("volatility-desc");
@@ -416,14 +417,17 @@ export default function CalendarView() {
               </p>
               {dayMovers?.cachedAtManila && (
                 <p className="mt-1 text-[10px] font-semibold text-teal-800">
-                  Cached: {dayMovers.cachedAtManila} Manila · reuse until you refresh
+                  Cached: {dayMovers.cachedAtManila} Manila · auto-refreshes after each 3h poll · or use Refresh
                 </p>
               )}
             </div>
             <button
               type="button"
               disabled={dayLoading}
-              onClick={() => setDayForce((n) => n + 1)}
+              onClick={() => {
+                refreshCalendar();
+                setDayForce((n) => n + 1);
+              }}
               className="shrink-0 rounded-md border border-teal-300 bg-white px-2.5 py-1 text-[11px] font-bold text-teal-900 hover:bg-teal-50 disabled:opacity-50"
             >
               {dayLoading ? "…" : "↻ Refresh day data"}
@@ -647,14 +651,17 @@ export default function CalendarView() {
               </p>
               {slotMovers?.cachedAtManila && (
                 <p className="mt-1 text-[10px] font-semibold text-indigo-800">
-                  Cached: {slotMovers.cachedAtManila} Manila · reuse until you refresh
+                  Cached: {slotMovers.cachedAtManila} Manila · auto-refreshes after each 3h poll · or use Refresh
                 </p>
               )}
             </div>
             <button
               type="button"
               disabled={slotLoading}
-              onClick={() => setSlotForce((n) => n + 1)}
+              onClick={() => {
+                refreshCalendar();
+                setSlotForce((n) => n + 1);
+              }}
               className="shrink-0 rounded-md border border-indigo-300 bg-white px-2.5 py-1 text-[11px] font-bold text-indigo-900 hover:bg-indigo-50 disabled:opacity-50"
             >
               {slotLoading ? "…" : "↻ Refresh 3h data"}

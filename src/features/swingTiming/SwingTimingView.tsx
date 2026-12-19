@@ -142,6 +142,8 @@ type TimingResponse = {
   }[];
   guidance: string[];
   fromCache?: boolean;
+  /** True when cache is older than last completed Manila poll */
+  stale?: boolean;
   cacheUpdatedAt?: string | null;
 };
 
@@ -2108,7 +2110,7 @@ export default function SwingTimingView() {
               </>
             )}{" "}
             · consecutive polls ≤5h apart · Manila time/day
-            {data.fromCache ? " · cached" : " · freshly computed"}
+            {data.fromCache ? " · cached" : " · freshly computed"}{data.stale ? " · stale vs last 3h poll — run Full weekly analysis" : ""}
             {loading && <span className="text-indigo-600"> · updating…</span>}
           </p>
         </>

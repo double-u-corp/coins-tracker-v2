@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { readPollCache, writePollCache } from "@/lib/pollWindowCache";
+import { readPollCache, writePollCache, clearPollCache } from "@/lib/pollWindowCache";
 import { useRouter } from "next/router";
 import type { CoinSummary, DailyRecord, ChartPoint } from "@/validators/recordSchema";
 
@@ -24,6 +24,8 @@ export function useCalendarLogic() {
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** Bumps to force month / 3h series refetch after clearPollCache */
+  const [refreshNonce, setRefreshNonce] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -115,7 +117,7 @@ export function useCalendarLogic() {
     return () => {
       cancelled = true;
     };
-  }, [monthParam, coinOptions]);
+  }, [monthParam, coinOptions, refreshNonce]);
 
   useEffect(() => {
     if (!selectedSymbol) {
@@ -146,7 +148,7 @@ export function useCalendarLogic() {
     return () => {
       cancelled = true;
     };
-  }, [selectedSymbol, monthParam]);
+  }, [selectedSymbol, monthParam, refreshNonce]);
 
   const days = useMemo(() => {
     return selectedSymbol ? allCoinsData[selectedSymbol] || [] : [];
@@ -160,6 +162,12 @@ export function useCalendarLogic() {
     setMonthCursor((prev) => new Date(prev.getFullYear(), prev.getMonth() + 1, 1));
   }
 
+  const refreshCalendar = () => {
+    clearPollCache(`calendar:month:${monthParam}:n${coinOptions.length}`);
+    if (selectedSymbol) clearPollCache(`calendar:3h:960:${selectedSymbol}`);
+    setRefreshNonce((n) => n + 1);
+  };
+
   return {
     coinOptions,
     selectedSymbol,
@@ -167,6 +175,7 @@ export function useCalendarLogic() {
     monthCursor,
     goToPreviousMonth,
     goToNextMonth,
+    refreshCalendar,
     days,
     allCoinsData,
     intradayPoints,
