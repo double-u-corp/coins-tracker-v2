@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { SignalResult } from "./bitgetCardSignal";
+import type { SignalResult } from "./BitgetCardSignal";
 
 type Props = { name: string; price: number | null; signal?: SignalResult; label: string; onClose: () => void };
 const fmt = (n: number) => n.toLocaleString(undefined, { maximumSignificantDigits: 6 });

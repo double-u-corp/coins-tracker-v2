@@ -1,11 +1,10 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import PositionCalculator from "./PositionCalculator";
-import CardSignal, { ArchiveList, labelOf, toArchive, withStreak, type Archived, type SignalResult } from "./bitgetCardSignal";
+import CardSignal, { labelOf, withStreak, type SignalResult } from "./BitgetCardSignal";
 
 const STORAGE_KEY = "bitget-tickers-v1";
 const SIGNAL_KEY = "bitget-signals-v1";
-const ARCHIVE_KEY = "bitget-archive-v1";
 const MONITOR_KEY = "bitget-monitor-v1";
 
 type TickerRow = {
@@ -103,22 +102,9 @@ export default function BitgetTickersView() {
     const id = setInterval(() => setNow(Date.now()), 30_000);
     return () => clearInterval(id);
   }, []);
-  const [archive, setArchive] = useState<Record<string, Archived[]>>({});
-
-  const saveArchive = (symbol: string, change: (items: Archived[]) => Archived[]) => {
-    try {
-      const all: Record<string, Archived[]> = JSON.parse(localStorage.getItem(ARCHIVE_KEY) || "{}");
-      all[symbol] = change(all[symbol] ?? []);
-      localStorage.setItem(ARCHIVE_KEY, JSON.stringify(all));
-      setArchive(all);
-    } catch {
-      setError("Could not save the archive in this browser.");
-    }
-  };
-
   useEffect(() => {
     try {
-      setArchive(JSON.parse(localStorage.getItem(ARCHIVE_KEY) || "{}"));
+      localStorage.removeItem("bitget-archive-v1"); // archive feature removed
       setMonitored((JSON.parse(localStorage.getItem(MONITOR_KEY) || "[]") as string[]).filter((x) => /:(sup3d|rsi|sma)$/.test(x)));
       setSignals(JSON.parse(localStorage.getItem(SIGNAL_KEY) || "{}"));
     } catch {
@@ -182,9 +168,6 @@ export default function BitgetTickersView() {
           if (!r.ok) throw new Error(j.error);
           const last = before[c.symbol]?.prev ?? before[c.symbol];
           next[c.symbol] = withStreak(j, last);
-          const old = toArchive(last, next[c.symbol]);
-          // keep only the latest per coin
-          if (old) saveArchive(c.symbol, () => [old]);
         } catch (e) {
           next[c.symbol] = { error: (e as Error).message, prev: before[c.symbol]?.prev ?? before[c.symbol] };
         }
@@ -277,9 +260,7 @@ export default function BitgetTickersView() {
   }, [rows, prevPrices, pctMode]);
 
   const matches = (symbol: string, v: string) =>
-    v === "ARCHIVED"
-      ? !!archive[symbol]?.length
-      : v === "RSI_OVERSOLD"
+    v === "RSI_OVERSOLD"
         ? (signals[symbol]?.timeframes?.["1H"]?.rsi ?? 99) <= 30
         : v === "SMA_UP"
           ? !!signals[symbol]?.timeframes?.["1H"]?.smaUp
@@ -315,7 +296,7 @@ export default function BitgetTickersView() {
       if (bp == null) return -1;
       return pctFilter === "sort_desc" ? bp - ap : Math.abs(bp) - Math.abs(ap);
     });
-  }, [enriched, coinFilter, pctFilter, pctMode, monitored, sideFilter, signals, archive]);
+  }, [enriched, coinFilter, pctFilter, pctMode, monitored, sideFilter, signals]);
 
   const summary = useMemo(() => {
     const usable = enriched.filter((r) => r.available && r.displayPct != null);
@@ -444,7 +425,7 @@ export default function BitgetTickersView() {
   return (
     <div className="flex flex-col gap-4">
       <p className="rounded-md border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">
-        Signals are based on completed candles, not the live price. The 15m, 1H and 4H labels can change only when their own or a related candle closes. Filters, 2x counts and the archive follow the 1H label.
+        Signals are based on completed candles, not the live price. The 15m, 1H and 4H labels can change only when their own or a related candle closes. Filters and 2x counts follow the 1H label.
       </p>
       {!loading && rows.length > 0 && (failed.length > 0 || missing.length > 0) && (
         <div role="alert" className="rounded-md border border-rose-300 bg-rose-50 p-3 text-xs text-rose-900">
@@ -575,7 +556,6 @@ export default function BitgetTickersView() {
             <option value="SHORT">SHORT ({countFor("SHORT")})</option>
             <option value="MONITOR LONG">MONITOR LONG ({countFor("MONITOR LONG")})</option>
             <option value="MONITOR SHORT">MONITOR SHORT ({countFor("MONITOR SHORT")})</option>
-            <option value="ARCHIVED">Has archive ({countFor("ARCHIVED")})</option>
             <option value="WAIT">WAIT ({countFor("WAIT")})</option>
           </select>
         </label>
@@ -685,8 +665,13 @@ export default function BitgetTickersView() {
                   {([["sup3d", "3D Support"], ["rsi", "RSI Oversold"], ["sma", "SMA Up"]] as const).map(([k, text]) => {
                     const on = monitored.includes(`${r.symbol}:${k}`);
                     const met = on && isMet(r.symbol, k, r.lastPrice);
+                    const tone = {
+                      sup3d: { off: "border-sky-300 bg-white text-sky-700", on: "border-sky-600 bg-sky-100 text-sky-900", met: "border-sky-700 bg-sky-600 text-white" },
+                      rsi: { off: "border-violet-300 bg-white text-violet-700", on: "border-violet-600 bg-violet-100 text-violet-900", met: "border-violet-700 bg-violet-600 text-white" },
+                      sma: { off: "border-amber-300 bg-white text-amber-700", on: "border-amber-600 bg-amber-100 text-amber-900", met: "border-amber-600 bg-amber-500 text-white" },
+                    }[k];
                     return (
-                      <button key={k} type="button" aria-pressed={on} onClick={() => toggleMonitor(`${r.symbol}:${k}`)} className={`rounded-md border px-1 py-1 text-[10px] font-bold ${on ? (met ? "border-emerald-600 bg-emerald-100 text-emerald-900" : "border-indigo-600 bg-indigo-600 text-white") : "border-indigo-300 bg-white text-indigo-700"}`}>
+                      <button key={k} type="button" aria-pressed={on} onClick={() => toggleMonitor(`${r.symbol}:${k}`)} className={`rounded-md border px-1 py-1 text-[10px] font-bold ${met ? tone.met : on ? tone.on : tone.off}`}>
                         {met ? "✓ " : ""}{text}
                       </button>
                     );
@@ -700,7 +685,6 @@ export default function BitgetTickersView() {
                 {picked === r.symbol && (
                   <PositionCalculator name={r.name} price={r.lastPrice} signal={signals[r.symbol]} label={labelOf(signals[r.symbol])} onClose={() => setPicked(null)} />
                 )}
-                <ArchiveList items={archive[r.symbol]} onDelete={(id) => saveArchive(r.symbol, (items) => items.filter((x) => x.id !== id))} />
               </div>
             );
           })}

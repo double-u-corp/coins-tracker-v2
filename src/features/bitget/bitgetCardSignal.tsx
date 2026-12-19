@@ -23,49 +23,9 @@ export function sideOf(s?: SignalResult): "LONG" | "SHORT" | "MONITOR" | "WAIT" 
   return s.watch ? "MONITOR" : "WAIT";
 }
 
-export type Archived = { id: string; label: string; streak: number; score?: number | null; price?: number };
-
 export function labelOf(s?: SignalResult): string {
   const side = sideOf(s);
   return side === "MONITOR" ? `MONITOR ${s!.watch!.side}` : side ?? "";
-}
-
-/** The old MONITOR, LONG or SHORT label (any timeframe) once it changes. 4H, then 1H, then 15m. */
-export function toArchive(before: SignalResult | undefined, now: SignalResult): Archived | null {
-  if (!before) return null;
-  const frames = [["4H", before.h4, now.h4], ["1H", before, now], ["15m", before.m15, now.m15]] as const;
-  for (const [tf, b, n] of frames) {
-    const label = labelOf(b);
-    if (!n || !label || label === "WAIT" || label === labelOf(n)) continue;
-    const one = tf === "1H";
-    return {
-      id: before.updatedAt ?? String(before.streakTs),
-      label: one ? label : `${tf} ${label}`,
-      streak: one ? before.streak ?? 1 : 0,
-      score: one ? before.score : undefined,
-      price: b?.watch?.price ?? before.timeframes?.[tf]?.close,
-    };
-  }
-  return null;
-}
-
-export function ArchiveList({ items, onDelete }: { items?: Archived[]; onDelete: (id: string) => void }) {
-  if (!items?.length) return null;
-  return (
-    <div className="mt-2 rounded-md border border-slate-300 bg-slate-50 p-2 text-[11px] text-slate-700">
-      <p className="font-bold">Archive</p>
-      {items.slice(0, 1).map((a) => (
-        <div key={a.id} className="mt-1 flex items-start justify-between gap-2">
-          <span>
-            {a.label}{a.streak > 0 ? ` ${a.streak}x` : ""}{a.score != null && `, score ${a.score}`}
-            {a.price != null && `, ${a.label.includes("MONITOR") ? "check" : "close"} ${a.price.toLocaleString(undefined, { maximumSignificantDigits: 5 })}`}
-            , {new Date(a.id).toLocaleString()}
-          </span>
-          <button type="button" onClick={() => onDelete(a.id)} className="font-bold text-rose-700">Delete</button>
-        </div>
-      ))}
-    </div>
-  );
 }
 
 /** Counts 1H candles in a row with the same label, so repeat scans don't inflate it. */

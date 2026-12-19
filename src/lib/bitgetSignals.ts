@@ -1,7 +1,19 @@
 export type Candle = { ts: number; high: number; low: number; close: number; volume: number };
-export const TIMEFRAMES = ["15m", "1H", "4H", "1D"] as const;
+export const TIMEFRAMES = ["15m", "1H", "4H", "1D", "3D"] as const;
 export type Timeframe = (typeof TIMEFRAMES)[number];
-export const TF_MS: Record<Timeframe, number> = { "15m": 9e5, "1H": 36e5, "4H": 144e5, "1D": 864e5 };
+export const TF_MS: Record<Timeframe, number> = { "15m": 9e5, "1H": 36e5, "4H": 144e5, "1D": 864e5, "3D": 2592e5 };
+
+/** Bitget has no 3D candle, so build fixed 3-day candles (UTC day / 3) from daily ones. Incomplete groups are dropped. */
+export function aggregate3D(daily: Candle[]): Candle[] {
+  const groups = new Map<number, Candle[]>();
+  for (const c of daily) {
+    const k = Math.floor(c.ts / 864e5 / 3);
+    groups.set(k, [...(groups.get(k) ?? []), c]);
+  }
+  return [...groups.values()]
+    .filter((g) => g.length === 3)
+    .map((g) => ({ ts: g[0].ts, high: Math.max(...g.map((x) => x.high)), low: Math.min(...g.map((x) => x.low)), close: g[2].close, volume: g.reduce((s, x) => s + x.volume, 0) }));
+}
 
 /** EMA seeded with the SMA of the first n values; result starts at input index n-1. */
 function ema(v: number[], n: number): number[] {
@@ -62,7 +74,9 @@ export function analyze(candles: Candle[]) {
   }, 0) / 14;
   const support = Math.min(...recent.map((x) => x.low));
   const resistance = Math.max(...recent.map((x) => x.high));
-  return { close: last.close, sma20, atr, support, resistance, score, reasons, direction, rsi: r, ...m, volume: last.volume, avgVolume: avgVol, volumeRatio: ratio, candleTs: last.ts };
+  const smaBefore = candles.slice(-25, -5).reduce((s, x) => s + x.close, 0) / 20;
+  const smaUp = last.close > sma20 && sma20 > smaBefore; // above a rising 20 SMA
+  return { close: last.close, sma20, smaUp, atr, support, resistance, score, reasons, direction, rsi: r, ...m, volume: last.volume, avgVolume: avgVol, volumeRatio: ratio, candleTs: last.ts };
 }
 
 export type Analysis = NonNullable<ReturnType<typeof analyze>>;
@@ -101,7 +115,7 @@ export function decide(
     watch = { side: side > 0 ? "LONG" : "SHORT", price, pullback };
   }
   let confidence = Math.abs(score) * 6;
-  for (const t of TIMEFRAMES.filter((x) => x !== primary)) confidence += sign(t) * side * 10;
+  for (const t of TIMEFRAMES.filter((x) => x !== primary && x !== "3D")) confidence += sign(t) * side * 10;
   if (h1.volumeRatio == null || h1.volumeRatio < 1) confidence -= 15;
   if (vetoed) confidence = Math.min(confidence, 20);
   return { score, signal, bias, confidence: Math.round(Math.max(0, Math.min(95, confidence))), conflict, watch };
