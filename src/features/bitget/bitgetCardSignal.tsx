@@ -159,7 +159,7 @@ export default function CardSignal({ s, price, loading }: { s?: SignalResult; pr
         <summary className="cursor-pointer text-slate-500">Details</summary>
         <p>Score {s.score ?? "—"}, confidence {s.confidence}%</p>
         <p>1H: {s.bias}{s.conflict ? " (timeframes conflict)" : ""}</p>
-        <p>{bulls}/4 bullish, {bears}/4 bearish: {Object.entries(s.timeframes ?? {}).map(([t, a]) => `${t} ${a?.direction ?? "no data"}`).join(", ")}</p>
+        <p>{bulls}/{frames.filter(Boolean).length} bullish, {bears}/{frames.filter(Boolean).length} bearish: {Object.entries(s.timeframes ?? {}).map(([t, a]) => `${t} ${a?.direction ?? "no data"}`).join(", ")}</p>
         {h && <p className="tabular-nums">RSI {h.rsi.toFixed(1)}, MACD {h.hist > 0 ? "bullish" : h.hist < 0 ? "bearish" : "flat"}, volume {h.volumeRatio?.toFixed(2) ?? "—"}x</p>}
         <p>{h?.reasons.join("; ") || "No 1H conditions met"}</p>
         {p && <p>{p.pullback ? "Entry waits for a pullback to the 20 SMA. " : ""}{p.blocked ? `TP is beyond ${side === "LONG" ? "resistance" : "support"} at ${px(p.wall)}. ` : ""}{side === "SHORT" ? "On spot, use this to exit or stay out." : ""}</p>}

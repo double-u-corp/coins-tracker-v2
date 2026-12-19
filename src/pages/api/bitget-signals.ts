@@ -1,5 +1,5 @@
 import type { NextApiRequest, NextApiResponse } from "next";
-import { analyze, decide, TIMEFRAMES, TF_MS, type Analysis, type Candle, type Timeframe } from "@/lib/bitgetSignals";
+import { aggregate3D, analyze, decide, TIMEFRAMES, TF_MS, type Analysis, type Candle, type Timeframe } from "@/lib/bitgetSignals";
 
 // Per server instance. Completed candles only change when the next one closes.
 const cache = new Map<string, { until: number; candles: Candle[] }>();
@@ -38,7 +38,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   if (!/^[A-Z0-9]{2,20}USDT$/.test(symbol)) return res.status(400).json({ error: "Bad symbol" });
   try {
     const tf = {} as Record<Timeframe, Analysis | null>;
-    for (const t of TIMEFRAMES) tf[t] = analyze(await getCandles(symbol, t));
+    for (const t of TIMEFRAMES) tf[t] = t === "3D" ? analyze(aggregate3D(await getCandles(symbol, "1D"))) : analyze(await getCandles(symbol, t));
     return res.status(200).json({ symbol, timeframes: tf, ...decide(tf), m15: decide(tf, "15m", ["1H", "4H"]), h4: decide(tf, "4H", ["1D"]), updatedAt: new Date().toISOString() });
   } catch (e) {
     console.error("bitget-signals", symbol, (e as Error).message);

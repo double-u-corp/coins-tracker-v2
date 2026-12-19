@@ -6,6 +6,7 @@ import CardSignal, { ArchiveList, labelOf, toArchive, withStreak, type Archived,
 const STORAGE_KEY = "bitget-tickers-v1";
 const SIGNAL_KEY = "bitget-signals-v1";
 const ARCHIVE_KEY = "bitget-archive-v1";
+const MONITOR_KEY = "bitget-monitor-v1";
 
 type TickerRow = {
   symbol: string;
@@ -88,8 +89,10 @@ export default function BitgetTickersView() {
   const [pctFilter, setPctFilter] = useState<PctFilter>("all");
   const [coinFilter, setCoinFilter] = useState<string>("all");
   /** Prefer “since last check” when we have prev; else 24h */
-  const [pctMode, setPctMode] = useState<"since_check" | "24h">("since_check");
+  const [pctMode, setPctMode] = useState<"since_check" | "24h" | "sup3d" | "rsi" | "sma">("since_check");
   const [signals, setSignals] = useState<Record<string, SignalResult>>({});
+  const [monitored, setMonitored] = useState<string[]>([]);
+  const [whale, setWhale] = useState<{ h4: number | null; d1: number | null } | null>(null);
   const [sideFilter, setSideFilter] = useState("all");
   const [scanning, setScanning] = useState<string | null>(null);
   const [picked, setPicked] = useState<string | null>(null);
@@ -116,7 +119,7 @@ export default function BitgetTickersView() {
   useEffect(() => {
     try {
       setArchive(JSON.parse(localStorage.getItem(ARCHIVE_KEY) || "{}"));
-      localStorage.removeItem("bitget-monitor-v1"); // retired feature
+      setMonitored((JSON.parse(localStorage.getItem(MONITOR_KEY) || "[]") as string[]).filter((x) => /:(sup3d|rsi|sma)$/.test(x)));
       setSignals(JSON.parse(localStorage.getItem(SIGNAL_KEY) || "{}"));
     } catch {
       /* ignore bad storage */
@@ -196,6 +199,7 @@ export default function BitgetTickersView() {
       }
       setScanStatus("");
       setScanning(null);
+      fetch("/api/bitget-mood").then((x) => x.json()).then(setWhale).catch(() => setWhale(null));
     } catch (e) {
       setError(`Fetch failed: ${(e as Error).message}. Showing older data, if any.`);
       setScanning(null);
@@ -210,6 +214,27 @@ export default function BitgetTickersView() {
     busy.current = true;
     await refresh();
     busy.current = false;
+  };
+
+  const countMon = (t: string) => rows.filter((r) => monitored.includes(`${r.symbol}:${t}`)).length;
+  // Is the monitored condition true right now?
+  const isMet = (symbol: string, type: string, price: number | null) => {
+    const t = signals[symbol]?.timeframes;
+    if (type === "rsi") return (t?.["1H"]?.rsi ?? 99) <= 30;
+    if (type === "sma") return !!t?.["1H"]?.smaUp;
+    const d = t?.["3D"];
+    return !!(d && price != null && price <= d.support + 0.5 * d.atr);
+  };
+
+  const toggleMonitor = (symbol: string) => {
+    const next = monitored.includes(symbol) ? monitored.filter((x) => x !== symbol) : [...monitored, symbol];
+    setMonitored(next);
+    try {
+      localStorage.removeItem(MONITOR_KEY);
+      localStorage.setItem(MONITOR_KEY, JSON.stringify(next));
+    } catch {
+      /* quota / private mode */
+    }
   };
 
   const clearFilters = () => {
@@ -251,13 +276,22 @@ export default function BitgetTickersView() {
     });
   }, [rows, prevPrices, pctMode]);
 
+  const matches = (symbol: string, v: string) =>
+    v === "ARCHIVED"
+      ? !!archive[symbol]?.length
+      : v === "RSI_OVERSOLD"
+        ? (signals[symbol]?.timeframes?.["1H"]?.rsi ?? 99) <= 30
+        : v === "SMA_UP"
+          ? !!signals[symbol]?.timeframes?.["1H"]?.smaUp
+          : labelOf(signals[symbol]) === v;
+
   const filtered = useMemo(() => {
     let list = enriched;
     if (coinFilter !== "all") {
       list = list.filter((r) => r.symbol.toUpperCase() === coinFilter);
     }
-    if (sideFilter === "ARCHIVED") list = list.filter((r) => archive[r.symbol]?.length);
-    else if (sideFilter !== "all") list = list.filter((r) => labelOf(signals[r.symbol]) === sideFilter);
+    if (pctMode !== "since_check" && pctMode !== "24h") list = list.filter((r) => monitored.includes(`${r.symbol}:${pctMode}`));
+    if (sideFilter !== "all") list = list.filter((r) => matches(r.symbol, sideFilter));
     list = list.filter((r) => {
       const p = r.displayPct;
       if (pctFilter === "all" || pctFilter === "sort_desc" || pctFilter === "rank" || pctFilter === "rank10" || pctFilter === "priority") return true;
@@ -281,7 +315,7 @@ export default function BitgetTickersView() {
       if (bp == null) return -1;
       return pctFilter === "sort_desc" ? bp - ap : Math.abs(bp) - Math.abs(ap);
     });
-  }, [enriched, coinFilter, pctFilter, pctMode, sideFilter, signals, archive]);
+  }, [enriched, coinFilter, pctFilter, pctMode, monitored, sideFilter, signals, archive]);
 
   const summary = useMemo(() => {
     const usable = enriched.filter((r) => r.available && r.displayPct != null);
@@ -315,10 +349,41 @@ export default function BitgetTickersView() {
       .sort((a, b) => a.name.localeCompare(b.name));
   }, [enriched]);
 
+  // Market mood from candle direction across all coins (1H, 4H, 1D), 24h breadth, and BTC as an anchor
+  const mood = (() => {
+    const breadth = (tf: "1H" | "4H" | "1D") => {
+      let bull = 0, bear = 0, n = 0;
+      for (const r of rows) {
+        const d = signals[r.symbol]?.timeframes?.[tf]?.direction;
+        if (!d) continue;
+        n++;
+        if (d === "Bullish") bull++;
+        else if (d === "Bearish") bear++;
+      }
+      return { bull, bear, n, score: n ? (bull - bear) / n : 0 };
+    };
+    const [h1, h4, d1] = [breadth("1H"), breadth("4H"), breadth("1D")];
+    if (!h1.n) {
+      const label = summary.flow === "Bullish lean" ? "Bullish" : summary.flow === "Bearish lean" ? "Bearish" : "Mixed";
+      return { label, detail: "price moves only, scan signals for a full read" };
+    }
+    const priced = rows.filter((r) => r.price24hPcnt != null);
+    const b24 = priced.length ? priced.reduce((sum, r) => sum + Math.sign(r.price24hPcnt as number), 0) / priced.length : 0;
+    const btc = rows.find((r) => r.symbol === "BTCPHP");
+    const btcDir = (tf: "4H" | "1D") => signals[btc?.symbol ?? ""]?.timeframes?.[tf]?.direction ?? "n/a";
+    const anchor = btcDir("4H") === "Bullish" && btcDir("1D") === "Bullish" ? 0.15 : btcDir("4H") === "Bearish" && btcDir("1D") === "Bearish" ? -0.15 : 0;
+    const score = (b24 + h1.score + h4.score + d1.score) / 4 + anchor;
+    return {
+      label: score >= 0.2 ? "Bullish" : score <= -0.2 ? "Bearish" : "Mixed",
+      detail: `4H ${h4.bull} bullish / ${h4.bear} bearish · 1D ${d1.bull} / ${d1.bear} · BTC 4H ${btcDir("4H")}, 1D ${btcDir("1D")}`,
+    };
+  })();
+  const whaleText = (n: number | null | undefined) => (n == null ? "n/a" : `net ${n >= 0 ? "buying" : "selling"} ${Math.abs(n).toFixed(1)}%`);
+
   const flowCls =
-    summary.flow === "Bullish lean"
+    mood.label === "Bullish"
       ? "border-emerald-300 bg-emerald-50 text-emerald-950"
-      : summary.flow === "Bearish lean"
+      : mood.label === "Bearish"
         ? "border-rose-300 bg-rose-50 text-rose-950"
         : "border-slate-200 bg-slate-50 text-slate-800";
 
@@ -328,7 +393,7 @@ export default function BitgetTickersView() {
   const countFor = (v: string) =>
     v === "all"
       ? rows.length
-      : rows.filter((r) => (v === "ARCHIVED" ? archive[r.symbol]?.length : labelOf(signals[r.symbol]) === v)).length;
+      : rows.filter((r) => matches(r.symbol, v)).length;
 
   // 15m labels can change first; use the oldest scanned coin
   const scanned = rows.flatMap((r) => signals[r.symbol]?.timeframes?.["15m"]?.candleTs ?? []);
@@ -440,15 +505,12 @@ export default function BitgetTickersView() {
               {text}
             </button>
           ))}
-          <span className="self-center text-sm font-bold">{summary.flow}</span>
+          <span className="self-center text-sm font-extrabold uppercase">Market: {mood.label}</span>
         </div>
         <p className="mt-1 text-[12px] font-medium opacity-90">
-          {summary.available}/{summary.total} pairs found on Bitget
-          {summary.avg != null ? ` · avg move ${formatPct(summary.avg)}` : ""}
-          {pctMode !== "24h"
-            ? " (vs last check in this browser)"
-            : " (Bitget 24h change)"}
-          . Not a trade signal — confirm on Spot.
+          {summary.available}/{summary.total} pairs found on Bitget · {mood.detail}
+          {whale ? ` · BTC whale flow 4h ${whaleText(whale.h4)}, 1d ${whaleText(whale.d1)}` : ""}
+          . Not a trade signal.
         </p>
       </div>
 
@@ -458,11 +520,14 @@ export default function BitgetTickersView() {
           % mode
           <select
             value={pctMode}
-            onChange={(e) => setPctMode(e.target.value as "since_check" | "24h")}
+            onChange={(e) => setPctMode(e.target.value as "since_check" | "24h" | "sup3d" | "rsi" | "sma")}
             className="ml-1.5 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-semibold text-slate-900"
           >
             <option value="since_check">Since last check</option>
             <option value="24h">Bitget 24h</option>
+            <option value="sup3d">3D Support monitor ({countMon("sup3d")})</option>
+            <option value="rsi">RSI Oversold monitor ({countMon("rsi")})</option>
+            <option value="sma">SMA Up monitor ({countMon("sma")})</option>
           </select>
         </label>
         <label className="text-[11px] font-bold text-slate-600">
@@ -554,17 +619,6 @@ export default function BitgetTickersView() {
                 }}
                 className={`rounded-xl border p-3 shadow-sm ${ranked.indexOf(r.symbol) >= 0 && ranked.indexOf(r.symbol) < 5 ? `${borderCls.replace(/\bborder-\S+/g, "")} border-purple-500` : borderCls}`}
               >
-                {checkOf(r.symbol) >= 0 && (
-                  <p className="mb-2 rounded bg-orange-500 px-2 py-1 text-[11px] font-bold text-white">
-                    CHECK #{checkOf(r.symbol) + 1}: {checks[checkOf(r.symbol)].tf} {checks[checkOf(r.symbol)].label}
-                    {checks[checkOf(r.symbol)].at ? ` (${checks[checkOf(r.symbol)].away.toFixed(2)}% away)` : " is ready"}
-                  </p>
-                )}
-                {ranked.includes(r.symbol) && (
-                  <p className={`mb-2 rounded px-2 py-0.5 text-[10px] font-extrabold ${ranked.indexOf(r.symbol) < 5 ? "bg-purple-100 text-purple-800" : "bg-slate-100 text-slate-700"}`}>
-                    RANK #{ranked.indexOf(r.symbol) + 1}: swing {swing(r.symbol).toFixed(2)}%/h, 24h ${((r.turnover24h ?? 0) / 1e6).toFixed(1)}M
-                  </p>
-                )}
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
                     <div className="text-sm font-extrabold text-slate-900 truncate">
@@ -624,11 +678,25 @@ export default function BitgetTickersView() {
 
                 <CardSignal s={signals[r.symbol]} price={r.lastPrice} loading={scanning === r.symbol}
                 />
-                <div className="mt-2 grid gap-2">
-                  <button type="button" aria-expanded={picked === r.symbol} onClick={() => setPicked(picked === r.symbol ? null : r.symbol)} className="rounded-md bg-slate-800 py-1 text-[11px] font-bold text-white">
-                    Calculate size
-                  </button>
+                <button type="button" aria-expanded={picked === r.symbol} onClick={() => setPicked(picked === r.symbol ? null : r.symbol)} className="mt-2 w-full rounded-md bg-slate-800 py-1 text-[11px] font-bold text-white">
+                  Calculate size
+                </button>
+                <div className="mt-2 grid grid-cols-3 gap-1">
+                  {([["sup3d", "3D Support"], ["rsi", "RSI Oversold"], ["sma", "SMA Up"]] as const).map(([k, text]) => {
+                    const on = monitored.includes(`${r.symbol}:${k}`);
+                    const met = on && isMet(r.symbol, k, r.lastPrice);
+                    return (
+                      <button key={k} type="button" aria-pressed={on} onClick={() => toggleMonitor(`${r.symbol}:${k}`)} className={`rounded-md border px-1 py-1 text-[10px] font-bold ${on ? (met ? "border-emerald-600 bg-emerald-100 text-emerald-900" : "border-indigo-600 bg-indigo-600 text-white") : "border-indigo-300 bg-white text-indigo-700"}`}>
+                        {met ? "✓ " : ""}{text}
+                      </button>
+                    );
+                  })}
                 </div>
+                {monitored.includes(`${r.symbol}:sup3d`) && signals[r.symbol]?.timeframes?.["3D"] && r.lastPrice != null && (
+                  <p className="mt-1 text-[11px] text-slate-600">
+                    3D support {signals[r.symbol].timeframes!["3D"]!.support.toLocaleString(undefined, { maximumSignificantDigits: 5 })} USDT ({((r.lastPrice / signals[r.symbol].timeframes!["3D"]!.support - 1) * 100).toFixed(1)}% above)
+                  </p>
+                )}
                 {picked === r.symbol && (
                   <PositionCalculator name={r.name} price={r.lastPrice} signal={signals[r.symbol]} label={labelOf(signals[r.symbol])} onClose={() => setPicked(null)} />
                 )}
