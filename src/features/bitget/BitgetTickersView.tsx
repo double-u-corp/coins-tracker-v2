@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import BitgetFlowPanel from "./BitgetFlowPanel";
 import CardSignal, { labelOf, withStreak, type SignalResult } from "./BitgetCardSignal";
 
 const STORAGE_KEY = "bitget-tickers-v1";
@@ -478,17 +479,20 @@ export default function BitgetTickersView() {
             </p>
           )}
         </div>
-        <div className="flex flex-col items-start gap-1">
-        <button
-          type="button"
-          onClick={() => void run()}
-          disabled={loading}
-          className="rounded-md border border-indigo-500 bg-indigo-600 px-3 py-2 text-xs font-bold text-white hover:bg-indigo-700 disabled:opacity-50"
-        >
-          {loading ? scanStatus || "Fetching Bitget…" : "↻ Fetch prices and signals"}
-        </button>
-        {!loading && <span className="text-xs font-bold text-slate-700">{nextScan}</span>}
-        </div>
+      </div>
+
+      <BitgetFlowPanel coins={rows.filter((r) => r.available).map((r) => ({ name: r.name, symbol: r.bitgetSymbol }))} />
+
+      <div className="flex flex-col items-start gap-1">
+      <button
+        type="button"
+        onClick={() => void run()}
+        disabled={loading}
+        className="rounded-md border border-indigo-500 bg-indigo-600 px-3 py-2 text-xs font-bold text-white hover:bg-indigo-700 disabled:opacity-50"
+      >
+        {loading ? scanStatus || "Fetching Bitget…" : "↻ Fetch prices and signals"}
+      </button>
+      {!loading && <span className="text-xs font-bold text-slate-700">{nextScan}</span>}
       </div>
 
       {error && (
