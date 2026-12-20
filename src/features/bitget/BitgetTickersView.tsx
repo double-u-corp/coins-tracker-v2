@@ -331,7 +331,7 @@ export default function BitgetTickersView() {
 
   // Market mood from candle direction across all coins (1H, 4H, 1D), 24h breadth, and BTC as an anchor
   const mood = (() => {
-    const breadth = (tf: "1H" | "4H" | "1D") => {
+    const breadth = (tf: "15m" | "1H" | "4H" | "1D") => {
       let bull = 0, bear = 0, n = 0;
       for (const r of rows) {
         const d = signals[r.symbol]?.timeframes?.[tf]?.direction;
@@ -342,10 +342,10 @@ export default function BitgetTickersView() {
       }
       return { bull, bear, n, score: n ? (bull - bear) / n : 0 };
     };
-    const [h1, h4, d1] = [breadth("1H"), breadth("4H"), breadth("1D")];
+    const [m15, h1, h4, d1] = [breadth("15m"), breadth("1H"), breadth("4H"), breadth("1D")];
     if (!h1.n) {
       const label = summary.flow === "Bullish lean" ? "Bullish" : summary.flow === "Bearish lean" ? "Bearish" : "Mixed";
-      return { label, lines: ["Price moves only. Scan signals for a full read."] };
+      return { label, lines: ["Price moves only. Scan signals for a full read."], frames: [] as { tf: string; bull: number; bear: number; mixed: number }[], btc: [] as string[] };
     }
     const priced = rows.filter((r) => r.price24hPcnt != null);
     const b24 = priced.length ? priced.reduce((sum, r) => sum + Math.sign(r.price24hPcnt as number), 0) / priced.length : 0;
@@ -355,10 +355,9 @@ export default function BitgetTickersView() {
     const score = (b24 + h1.score + h4.score + d1.score) / 4 + anchor;
     return {
       label: score >= 0.2 ? "Bullish" : score <= -0.2 ? "Bearish" : "Mixed",
-      lines: [
-        ...[h1, h4, d1].map((x, i) => `${["1H", "4H", "1D"][i]}: ${x.bull} bullish / ${x.bear} bearish / ${x.n - x.bull - x.bear} mixed`),
-        `BTC: 4H ${btcDir("4H")}, 1D ${btcDir("1D")}`,
-      ],
+      lines: [] as string[],
+      frames: [m15, h1, h4, d1].map((x, i) => ({ tf: ["15m", "1H", "4H", "1D"][i], bull: x.bull, bear: x.bear, mixed: x.n - x.bull - x.bear })),
+      btc: [btcDir("4H"), btcDir("1D")],
     };
   })();
   const whaleText = (n: number | null | undefined) => (n == null ? "n/a" : `net ${n >= 0 ? "buying" : "selling"} ${Math.abs(n).toFixed(1)}%`);
@@ -495,6 +494,17 @@ export default function BitgetTickersView() {
           {mood.lines.map((line) => (
             <li key={line}>{line}</li>
           ))}
+          {mood.frames.map((f) => (
+            <li key={f.tf}>
+              {f.tf}: {f.bull} bullish / <span className={f.bear > 0 ? "font-bold text-rose-700" : ""}>{f.bear} bearish</span> / {f.mixed} mixed
+            </li>
+          ))}
+          {mood.btc.length > 0 && (
+            <li>
+              BTC: 4H <span className={mood.btc[0] === "Bearish" ? "font-bold text-rose-700" : ""}>{mood.btc[0]}</span>, 1D{" "}
+              <span className={mood.btc[1] === "Bearish" ? "font-bold text-rose-700" : ""}>{mood.btc[1]}</span>
+            </li>
+          )}
           {whale && <li>BTC whale flow: 4h {whaleText(whale.h4)}, 1d {whaleText(whale.d1)}</li>}
           <li>Not a trade signal. Tap up, down or flat to list those coins; tap again to clear.</li>
         </ul>
