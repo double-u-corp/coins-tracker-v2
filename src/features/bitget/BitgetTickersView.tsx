@@ -91,6 +91,7 @@ export default function BitgetTickersView() {
   const [signals, setSignals] = useState<Record<string, SignalResult>>({});
   const [monitored, setMonitored] = useState<string[]>([]);
   const [whale, setWhale] = useState<{ h4: number | null; d1: number | null } | null>(null);
+  const [dirFilter, setDirFilter] = useState<{ tf: string; dir: string } | null>(null);
   const [sideFilter, setSideFilter] = useState("all");
   const [scanning, setScanning] = useState<string | null>(null);
   const [scanStatus, setScanStatus] = useState("");
@@ -222,6 +223,7 @@ export default function BitgetTickersView() {
     setPctFilter("all");
     setCoinFilter("all");
     setSideFilter("all");
+    setDirFilter(null);
     setPctMode("since_check");
   };
 
@@ -271,6 +273,7 @@ export default function BitgetTickersView() {
       list = list.filter((r) => r.symbol.toUpperCase() === coinFilter);
     }
     if (pctMode !== "since_check" && pctMode !== "24h") list = list.filter((r) => monitored.includes(`${r.symbol}:${pctMode}`));
+    if (dirFilter) list = list.filter((r) => signals[r.symbol]?.timeframes?.[dirFilter.tf as "1H"]?.direction === dirFilter.dir);
     if (sideFilter !== "all") list = list.filter((r) => matches(r.symbol, sideFilter));
     list = list.filter((r) => {
       const p = r.displayPct;
@@ -295,7 +298,7 @@ export default function BitgetTickersView() {
       if (bp == null) return -1;
       return pctFilter === "sort_desc" ? bp - ap : Math.abs(bp) - Math.abs(ap);
     });
-  }, [enriched, coinFilter, pctFilter, pctMode, monitored, sideFilter, signals]);
+  }, [enriched, coinFilter, pctFilter, pctMode, monitored, sideFilter, dirFilter, signals]);
 
   const summary = useMemo(() => {
     const usable = enriched.filter((r) => r.available && r.displayPct != null);
@@ -494,11 +497,26 @@ export default function BitgetTickersView() {
           {mood.lines.map((line) => (
             <li key={line}>{line}</li>
           ))}
-          {mood.frames.map((f) => (
-            <li key={f.tf}>
-              {f.tf}: {f.bull} bullish / <span className={f.bear > 0 ? "font-bold text-rose-700" : ""}>{f.bear} bearish</span> / {f.mixed} mixed
-            </li>
-          ))}
+          {mood.frames.map((f) => {
+            const dirButton = (dir: string, n: number, word: string, hot?: boolean) => {
+              const on = dirFilter?.tf === f.tf && dirFilter.dir === dir;
+              return (
+                <button
+                  type="button"
+                  aria-pressed={on}
+                  onClick={() => setDirFilter(on ? null : { tf: f.tf, dir })}
+                  className={`cursor-pointer rounded px-1 underline decoration-dotted ${hot && n > 0 ? "font-bold text-rose-700" : ""} ${on ? "bg-white ring-2 ring-indigo-500" : ""}`}
+                >
+                  {n} {word}
+                </button>
+              );
+            };
+            return (
+              <li key={f.tf}>
+                {f.tf}: {dirButton("Bullish", f.bull, "bullish")} / {dirButton("Bearish", f.bear, "bearish", true)} / {dirButton("Mixed", f.mixed, "mixed")}
+              </li>
+            );
+          })}
           {mood.btc.length > 0 && (
             <li>
               BTC: 4H <span className={mood.btc[0] === "Bearish" ? "font-bold text-rose-700" : ""}>{mood.btc[0]}</span>, 1D{" "}
@@ -506,7 +524,7 @@ export default function BitgetTickersView() {
             </li>
           )}
           {whale && <li>BTC whale flow: 4h {whaleText(whale.h4)}, 1d {whaleText(whale.d1)}</li>}
-          <li>Not a trade signal. Tap up, down or flat to list those coins; tap again to clear.</li>
+          <li>Not a trade signal. Tap up, down, flat or any bullish, bearish or mixed count to list those coins; tap again to clear.</li>
         </ul>
       </div>
 

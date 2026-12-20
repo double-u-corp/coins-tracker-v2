@@ -98,8 +98,8 @@ export default function CardSignal({ s, loading }: { s?: SignalResult; loading?:
         );
       })}
       {ideas.length > 0 && (
-        <div className="mt-2 rounded border border-dashed border-slate-400 bg-slate-50 p-2">
-          <p className="text-[10px] font-bold uppercase text-slate-500">Suggestion · not part of the analysis</p>
+        <details className="mt-2 rounded border border-dashed border-slate-400 bg-slate-50 p-2">
+          <summary className="cursor-pointer text-[10px] font-bold uppercase text-slate-500">Suggestion · not part of the analysis</summary>
           {ideas.map((i) => (
             <div key={i.t} className="mt-1 tabular-nums">
               <p className={i.dir > 0 ? "font-bold text-emerald-800" : "font-bold text-rose-800"}>
@@ -109,7 +109,7 @@ export default function CardSignal({ s, loading }: { s?: SignalResult; loading?:
             </div>
           ))}
           <p className="mt-1 text-[10px] text-slate-500">Entry = candle close. SL just beyond the wick. TP = 2x the risk.</p>
-        </div>
+        </details>
       )}
     </div>
   );
