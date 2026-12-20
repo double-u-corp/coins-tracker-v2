@@ -1,5 +1,6 @@
 import type { Analysis, Timeframe } from "@/lib/bitgetSignals";
 
+
 export type SignalResult = {
   error?: string;
   signal?: string;
