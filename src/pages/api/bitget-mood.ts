@@ -24,5 +24,5 @@ export default async function handler(_req: NextApiRequest, res: NextApiResponse
     const d1 = await whaleNet("1d");
     cache = { at: Date.now(), data: { h4, d1 } };
   }
-  return res.status(200).json(cache.data);
+  return res.status(200).json({ ...cache.data, at: cache.at });
 }
