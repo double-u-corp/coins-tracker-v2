@@ -3,6 +3,7 @@ import Link from "next/link";
 import Dropdown from "@/components/Dropdown";
 import AlertBanner from "@/components/AlertBanner";
 import { formatPhp } from "@/lib/format";
+import { pollRefreshHint } from "@/lib/pollWindowCache";
 import { useCalendarLogic } from "./useCalendarLogic";
 
 // Chronological within the Manila day: 2:05 first, 23:05 last.
@@ -146,6 +147,8 @@ export default function CalendarView() {
     error,
     refreshCalendar,
   } = useCalendarLogic();
+
+  const pollHint = pollRefreshHint();
 
   const [marketSortBy, setMarketSortBy] = useState<string>("volatility-desc");
   const [copied, setCopied] = useState(false);
@@ -417,9 +420,12 @@ export default function CalendarView() {
               </p>
               {dayMovers?.cachedAtManila && (
                 <p className="mt-1 text-[10px] font-semibold text-teal-800">
-                  Cached: {dayMovers.cachedAtManila} Manila · auto-refreshes after each 3h poll · or use Refresh
+                  Cached: {dayMovers.cachedAtManila} Manila
                 </p>
               )}
+              <p className="mt-1 text-[10px] font-medium text-slate-600">
+                ⏱ {pollHint.line}
+              </p>
             </div>
             <button
               type="button"
@@ -651,9 +657,12 @@ export default function CalendarView() {
               </p>
               {slotMovers?.cachedAtManila && (
                 <p className="mt-1 text-[10px] font-semibold text-indigo-800">
-                  Cached: {slotMovers.cachedAtManila} Manila · auto-refreshes after each 3h poll · or use Refresh
+                  Cached: {slotMovers.cachedAtManila} Manila
                 </p>
               )}
+              <p className="mt-1 text-[10px] font-medium text-slate-600">
+                ⏱ {pollHint.line}
+              </p>
             </div>
             <button
               type="button"

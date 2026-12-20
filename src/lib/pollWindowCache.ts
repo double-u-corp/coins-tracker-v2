@@ -169,3 +169,26 @@ export function clearPollCache(key?: string): void {
     /* ignore */
   }
 }
+
+/**
+ * Short UI hint: when the next 3h Manila poll lands, refresh buttons can show new data.
+ * Cron writes around :05 Manila (02/05/08/11/14/17/20/23).
+ */
+export function pollRefreshHint(): {
+  lastLabel: string;
+  nextLabel: string;
+  nextDayKey: string;
+  /** One line for banners */
+  line: string;
+} {
+  const last = lastCompletedManilaPollSlot();
+  const next = nextManilaPollSlot();
+  const nextDayNote =
+    next.dayKey !== last.dayKey ? ` (${next.dayKey.slice(5)} next day)` : "";
+  return {
+    lastLabel: last.label,
+    nextLabel: next.label,
+    nextDayKey: next.dayKey,
+    line: `Last 3h poll ${last.label} Manila · next print ~${next.label}${nextDayNote} — run Refresh after that for new data`,
+  };
+}

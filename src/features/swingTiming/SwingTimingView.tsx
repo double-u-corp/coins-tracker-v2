@@ -1,3 +1,4 @@
+import { pollRefreshHint } from "@/lib/pollWindowCache";
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import AlertBanner from "@/components/AlertBanner";
@@ -813,6 +814,7 @@ function symbolsFor2dPath(data: TimingResponse): string[] {
 }
 
 export default function SwingTimingView() {
+  const pollHint = pollRefreshHint();
   const [days, setDays] = useState(28);
   const [data, setData] = useState<TimingResponse | null>(null);
 
@@ -1524,6 +1526,9 @@ export default function SwingTimingView() {
           >
             {weeklyBriefLoading ? "Analyzing 7/14/28d…" : "📅 Full weekly analysis"}
           </button>
+          <p className="w-full text-[10px] font-medium text-slate-600 sm:w-auto sm:ml-1">
+            ⏱ {pollHint.line} · Full weekly analysis uses that 3h book; best after the next print.
+          </p>
         </div>
       </div>
 
