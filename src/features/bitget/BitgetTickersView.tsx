@@ -389,19 +389,9 @@ export default function BitgetTickersView() {
       btc: [btcDir("4H"), btcDir("1D")],
     };
   })();
-  const whaleChange = (cur: number | null, prev: number | null | undefined) => {
-    if (cur == null || prev == null) return "";
-    const d = cur - prev;
-    return Math.abs(d) < 0.05 ? " (no change)" : ` (${d > 0 ? "▲" : "▼"} ${Math.abs(d).toFixed(1)} pts vs last check)`;
-  };
   const whaleText = (n: number | null | undefined) => (n == null ? "n/a" : `net ${n >= 0 ? "buying" : "selling"} ${Math.abs(n).toFixed(1)}%`);
 
-  const flowCls =
-    mood.label === "Bullish"
-      ? "border-emerald-300 bg-emerald-50 text-emerald-950"
-      : mood.label === "Bearish"
-        ? "border-rose-300 bg-rose-50 text-rose-950"
-        : "border-slate-200 bg-slate-50 text-slate-800";
+  const flowCls = "border-slate-200 bg-slate-50 text-slate-800"; // card stays neutral; only the Market text is colored
 
   const failed = rows.filter((r) => r.available && (!signals[r.symbol] || signals[r.symbol].error));
   const missing = rows.filter((r) => !r.available);
@@ -532,7 +522,7 @@ export default function BitgetTickersView() {
               {text}
             </button>
           ))}
-          <span className="self-center text-sm font-extrabold uppercase">Market: {mood.label}</span>
+          <span className={`self-center text-sm font-extrabold uppercase ${mood.label === "Bullish" ? "text-emerald-700" : mood.label === "Bearish" ? "text-rose-700" : "text-slate-700"}`}>Market: {mood.label}</span>
         </div>
         <ul className="mt-1 space-y-0.5 text-[12px] font-medium opacity-90">
           <li>{summary.available}/{summary.total} pairs found on Bitget</li>
@@ -559,11 +549,33 @@ export default function BitgetTickersView() {
               </li>
             );
           })}
-          {whale && ([["m15", "15m"], ["h1", "1h"], ["h4", "4h"]] as const).map(([k, name]) => (
-            <li key={k}>
-              BTC whale flow {name}: {whaleText(whale.cur[k])}{whaleChange(whale.cur[k], whale.prev?.[k])}
-            </li>
-          ))}
+          {whale && ([["m15", "15m"], ["h1", "1h"], ["h4", "4h"]] as const).map(([k, name]) => {
+            const net = whale.cur[k];
+            const prev = whale.prev?.[k];
+            const d = net != null && prev != null ? net - prev : null;
+            return (
+              <li key={k} className="text-slate-900">
+                BTC whale flow {name}:{" "}
+                {net == null ? (
+                  "n/a"
+                ) : (
+                  <>
+                    <span className="font-bold text-emerald-700">buying {((100 + net) / 2).toFixed(1)}%</span> /{" "}
+                    <span className="font-bold text-rose-700">selling {((100 - net) / 2).toFixed(1)}%</span> ({whaleText(net)}
+                    {d != null && (
+                      <>
+                        ,{" "}
+                        <span className={Math.abs(d) < 0.05 ? "" : d > 0 ? "font-bold text-emerald-700" : "font-bold text-rose-700"}>
+                          {Math.abs(d) < 0.05 ? "no change" : `${d > 0 ? "▲" : "▼"} ${Math.abs(d).toFixed(1)} pts vs last check`}
+                        </span>
+                      </>
+                    )}
+                    )
+                  </>
+                )}
+              </li>
+            );
+          })}
           <li>Not a trade signal. Tap up, down, flat or any bullish, bearish or mixed count to list those coins; tap again to clear.</li>
         </ul>
       </div>
