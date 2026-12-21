@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import BitgetFlowPanel from "./BitgetFlowPanel";
+import BitgetBookPanel from "./BitgetBookPanel";
 import BitgetMoversPanel from "./BitgetMoversPanel";
 import CardSignal, { labelOf, withStreak, type SignalResult } from "./BitgetCardSignal";
 
@@ -478,6 +479,8 @@ export default function BitgetTickersView() {
       <BitgetFlowPanel coins={rows.filter((r) => r.available).map((r) => ({ name: r.name, symbol: r.bitgetSymbol }))} />
 
       <BitgetMoversPanel coins={rows.filter((r) => r.available).map((r) => ({ name: r.name, symbol: r.bitgetSymbol }))} />
+
+      <BitgetBookPanel coins={rows.filter((r) => r.available).map((r) => ({ name: r.name, symbol: r.bitgetSymbol }))} />
 
       <section className="rounded-xl border border-slate-300 bg-white p-3 text-slate-800">
         <button type="button" aria-expanded={fetchOpen} onClick={() => setFetchOpen(!fetchOpen)} className="w-full rounded-md border border-indigo-500 bg-indigo-600 px-3 py-2 text-xs font-bold text-white sm:w-auto">
