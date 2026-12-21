@@ -25,7 +25,7 @@ export type CoinWatchEvent = {
 };
 
 const LABEL_RE =
-  /\b(unlock|delisting|delist|event|integration|listing|list|hardfork|hard\s*fork|conference|token\s*unlock|governance|vote|validator|proposal|webinar|upgrade|mainnet|airdrop|staking|tokenomics|roadmap|sunset|launch|claim|vest|cliff|scheduled|historical)\b/i;
+  /\b(unlock|delisting|delist|event|integration|listing|list|hardfork|hard\s*fork|conference|token\s*unlock|governance|vote|validator|proposal|webinar|upgrade|mainnet|airdrop|staking|tokenomics|roadmap|sunset|launch|claim|vest|cliff|scheduled|historical|leadership|lawsuit|legal|regulatory|ceo|cfo|vp|founder|executive|board|resignation|appointment|insolvency|investigation|court|sec|cftc)\b/i;
 
 function normalizeLabel(raw: string): CoinWatchLabel {
   const s = raw.toLowerCase().replace(/\s+/g, " ").trim();
@@ -36,7 +36,7 @@ function normalizeLabel(raw: string): CoinWatchLabel {
   if (/(^|\s)list(ing)?(\s|$)/.test(s) && !/delist/.test(s)) return "listing";
   if (/hard\s*fork|hardfork/.test(s)) return "hardfork";
   if (
-    /event|conference|webinar|governance|vote|validator|proposal|upgrade|mainnet|airdrop|staking|tokenomics|roadmap|sunset|launch|activation|merger|legacy/.test(
+    /event|conference|webinar|governance|vote|validator|proposal|upgrade|mainnet|airdrop|staking|tokenomics|roadmap|sunset|launch|activation|merger|legacy|leadership|lawsuit|legal|regulatory|ceo|cfo|vp|founder|executive|board|resignation|appointment|insolvency|investigation|court|sec|cftc|succession/.test(
       s
     )
   )

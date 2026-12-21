@@ -2,13 +2,11 @@ import { useEffect, useMemo, useState } from "react";
 import dynamic from "next/dynamic";
 import Dropdown from "@/components/Dropdown";
 import AlertBanner from "@/components/AlertBanner";
-import JournalSidebar from "./JournalSidebar";
 import TradingInsightCard from "./TradingInsightCard";
 import { useChartLogic, type ChartRange } from "./useChartLogic";
 import { formatPhp } from "@/lib/format";
 import { getSupportResistance, BIAS_BADGE_CLASSES, BIAS_PRIORITY, isLongExtended, isWatchlistBuyLowHit, isNearSupportWorthCheck , buildStructureKeyLevels, calculateSMASeries, calculateSMAAt } from "./Technicals";
 import { useCoinScanner, formatScanResultsForJournal, formatSingleScanResult } from "./useCoinScanner";
-import PositionAndTradesCard from "./PositionAndTradesCard";
 
 const PriceLineChart = dynamic(() => import("./PriceLineChart"), {
   ssr: false,
@@ -384,14 +382,7 @@ export default function ChartView() {
     chartError,
     intradayPoints,
     confluencePoints,
-    entries,
-    journalLoading,
-    journalError,
     journalLabelsInView,
-    addJournalEntry,
-    deleteJournalEntry,
-    updateJournalEntry,
-    authenticated,
     transactions,
     portfolio,
   } = useChartLogic();
@@ -938,29 +929,8 @@ export default function ChartView() {
             <div className="text-4xl mb-4">📈</div>
             <h2 className="text-lg font-bold text-gray-900 mb-2">No Coin Selected</h2>
             <p className="text-sm text-gray-500 max-w-sm">
-              Use the dropdown above to select a cryptocurrency to view its chart history, technical insights, and your trade logs.
+              Use the dropdown above to select a cryptocurrency to view its chart history and technical insights.
             </p>
-          </div>
-
-          {/* General Journal Block displayed when no coin is selected */}
-          <div className="rounded-lg border border-gray-200 bg-white p-5 shadow-sm">
-            <div className="mb-4 flex items-center justify-between border-b border-gray-100 pb-3">
-              <div>
-                <h3 className="text-base font-semibold text-gray-900">🌍 General Market Journal &amp; Notes</h3>
-                <p className="text-xs text-gray-500 mt-0.5">Track macro updates, news, and notes not tied to a specific coin.</p>
-              </div>
-            </div>
-
-            <JournalSidebar
-              entries={entries}
-              loading={journalLoading}
-              error={journalError}
-              defaultSymbol={symbol}
-              authenticated={authenticated}
-              onAdd={addJournalEntry}
-              onDelete={deleteJournalEntry}
-              onUpdate={updateJournalEntry}
-            />
           </div>
         </div>
       ) : (
@@ -1159,27 +1129,6 @@ export default function ChartView() {
             resistance={undefined}
             currentPrice={currentPrice}
             intradayPoints={intradayPoints}
-          />
-
-          <PositionAndTradesCard
-            symbol={symbol}
-            currentPrice={currentPrice}
-            portfolio={activePortfolio}
-            transactions={coinTransactions}
-            support={technicals.support}
-            resistance={technicals.resistance}
-            points={points}
-          />
-
-                    <JournalSidebar
-            entries={entries}
-            loading={journalLoading}
-            error={journalError}
-            defaultSymbol={symbol}
-            authenticated={authenticated}
-            onAdd={addJournalEntry}
-            onDelete={deleteJournalEntry}
-            onUpdate={updateJournalEntry}
           />
         </div>
       )}
