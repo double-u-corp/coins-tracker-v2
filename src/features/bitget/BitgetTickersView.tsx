@@ -6,7 +6,8 @@ import CardSignal, { labelOf, withStreak, type SignalResult } from "./BitgetCard
 const STORAGE_KEY = "bitget-tickers-v1";
 const SIGNAL_KEY = "bitget-signals-v1";
 const WHALE_KEY = "bitget-whale-v1";
-type Whale = { cur: { h4: number | null; d1: number | null; at: number }; prev: { h4: number | null; d1: number | null } | null };
+type WhaleSet = { m15: number | null; h1: number | null; h4: number | null };
+type Whale = { cur: WhaleSet & { at: number }; prev: WhaleSet | null };
 const MONITOR_KEY = "bitget-monitor-v1";
 
 type TickerRow = {
@@ -109,7 +110,8 @@ export default function BitgetTickersView() {
       localStorage.removeItem("bitget-archive-v1"); // archive feature removed
       setMonitored((JSON.parse(localStorage.getItem(MONITOR_KEY) || "[]") as string[]).filter((x) => /:(sup3d|rsi|sma)$/.test(x)));
       setSignals(JSON.parse(localStorage.getItem(SIGNAL_KEY) || "{}"));
-      setWhale(JSON.parse(localStorage.getItem(WHALE_KEY) || "null"));
+      const savedWhale: Whale | null = JSON.parse(localStorage.getItem(WHALE_KEY) || "null");
+      if (savedWhale && "m15" in savedWhale.cur) setWhale(savedWhale); // older saved format had no 15m or 1h
     } catch {
       /* ignore bad storage */
     }
@@ -186,7 +188,7 @@ export default function BitgetTickersView() {
       setScanStatus("");
       setScanning(null);
       fetch("/api/bitget-mood").then((x) => x.json())
-        .then((x: { h4: number | null; d1: number | null; at: number }) => {
+        .then((x: WhaleSet & { at: number }) => {
           let old: Whale | null = null;
           try {
             old = JSON.parse(localStorage.getItem(WHALE_KEY) || "null");
@@ -194,7 +196,7 @@ export default function BitgetTickersView() {
             /* ignore bad storage */
           }
           // Same server reading as before: keep the earlier comparison
-          const next: Whale = old && old.cur.at === x.at ? old : { cur: x, prev: old ? { h4: old.cur.h4, d1: old.cur.d1 } : null };
+          const next: Whale = old && old.cur.at === x.at ? old : { cur: x, prev: old && "m15" in old.cur ? { m15: old.cur.m15, h1: old.cur.h1, h4: old.cur.h4 } : null };
           try {
             localStorage.removeItem(WHALE_KEY);
             localStorage.setItem(WHALE_KEY, JSON.stringify(next));
@@ -527,7 +529,7 @@ export default function BitgetTickersView() {
           {mood.lines.map((line) => (
             <li key={line}>{line}</li>
           ))}
-          {mood.frames.map((f) => {
+          {mood.frames.filter((f) => f.tf !== "1D").map((f) => {
             const dirButton = (dir: string, n: number, word: string, hot?: boolean) => {
               const on = dirFilter?.tf === f.tf && dirFilter.dir === dir;
               return (
@@ -553,11 +555,11 @@ export default function BitgetTickersView() {
               <span className={mood.btc[1] === "Bearish" ? "font-bold text-rose-700" : ""}>{mood.btc[1]}</span>
             </li>
           )}
-          {whale && (
-            <li>
-              BTC whale flow: 4h {whaleText(whale.cur.h4)}{whaleChange(whale.cur.h4, whale.prev?.h4)}, 1d {whaleText(whale.cur.d1)}{whaleChange(whale.cur.d1, whale.prev?.d1)}
+          {whale && ([["m15", "15m"], ["h1", "1h"], ["h4", "4h"]] as const).map(([k, name]) => (
+            <li key={k}>
+              BTC whale flow {name}: {whaleText(whale.cur[k])}{whaleChange(whale.cur[k], whale.prev?.[k])}
             </li>
-          )}
+          ))}
           <li>Not a trade signal. Tap up, down, flat or any bullish, bearish or mixed count to list those coins; tap again to clear.</li>
         </ul>
       </div>
