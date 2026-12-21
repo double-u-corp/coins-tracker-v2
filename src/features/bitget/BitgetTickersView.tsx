@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import BitgetFlowPanel from "./BitgetFlowPanel";
+import BitgetMoversPanel from "./BitgetMoversPanel";
 import CardSignal, { labelOf, withStreak, type SignalResult } from "./BitgetCardSignal";
 
 const STORAGE_KEY = "bitget-tickers-v1";
@@ -95,6 +96,7 @@ export default function BitgetTickersView() {
   const [signals, setSignals] = useState<Record<string, SignalResult>>({});
   const [monitored, setMonitored] = useState<string[]>([]);
   const [whale, setWhale] = useState<Whale | null>(null);
+  const [fetchOpen, setFetchOpen] = useState(true);
   const [dirFilter, setDirFilter] = useState<{ tf: string; dir: string } | null>(null);
   const [sideFilter, setSideFilter] = useState("all");
   const [scanning, setScanning] = useState<string | null>(null);
@@ -485,17 +487,25 @@ export default function BitgetTickersView() {
 
       <BitgetFlowPanel coins={rows.filter((r) => r.available).map((r) => ({ name: r.name, symbol: r.bitgetSymbol }))} />
 
-      <div className="flex flex-col items-start gap-1">
-      <button
-        type="button"
-        onClick={() => void run()}
-        disabled={loading}
-        className="rounded-md border border-indigo-500 bg-indigo-600 px-3 py-2 text-xs font-bold text-white hover:bg-indigo-700 disabled:opacity-50"
-      >
-        {loading ? scanStatus || "Fetching Bitget…" : "↻ Fetch prices and signals"}
-      </button>
-      {!loading && <span className="text-xs font-bold text-slate-700">{nextScan}</span>}
-      </div>
+      <BitgetMoversPanel coins={rows.filter((r) => r.available).map((r) => ({ name: r.name, symbol: r.bitgetSymbol }))} />
+
+      <section className="rounded-xl border border-slate-300 bg-white p-3 text-slate-800">
+        <button type="button" aria-expanded={fetchOpen} onClick={() => setFetchOpen(!fetchOpen)} className="w-full rounded-md border border-indigo-500 bg-indigo-600 px-3 py-2 text-xs font-bold text-white sm:w-auto">
+          {fetchOpen ? "Hide" : "Show"} prices and signals{loading && !fetchOpen ? `: ${scanStatus || "fetching"}` : ""}
+        </button>
+        {fetchOpen && (
+          <div className="mt-3 flex flex-col gap-4">
+            <div className="flex flex-col items-start gap-2">
+            <button
+              type="button"
+              onClick={() => void run()}
+              disabled={loading}
+              className="rounded-md border border-slate-400 px-3 py-1 font-bold disabled:opacity-50"
+            >
+              {loading ? scanStatus || "Fetching Bitget…" : "↻ Fetch prices and signals"}
+            </button>
+            {!loading && <span className="text-xs font-bold text-indigo-700">{nextScan}</span>}
+            </div>
 
       {error && (
         <div className="rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-800">
@@ -549,12 +559,6 @@ export default function BitgetTickersView() {
               </li>
             );
           })}
-          {mood.btc.length > 0 && (
-            <li>
-              BTC: 4H <span className={mood.btc[0] === "Bearish" ? "font-bold text-rose-700" : ""}>{mood.btc[0]}</span>, 1D{" "}
-              <span className={mood.btc[1] === "Bearish" ? "font-bold text-rose-700" : ""}>{mood.btc[1]}</span>
-            </li>
-          )}
           {whale && ([["m15", "15m"], ["h1", "1h"], ["h4", "4h"]] as const).map(([k, name]) => (
             <li key={k}>
               BTC whale flow {name}: {whaleText(whale.cur[k])}{whaleChange(whale.cur[k], whale.prev?.[k])}
@@ -750,6 +754,9 @@ export default function BitgetTickersView() {
           })}
         </div>
       )}
+          </div>
+        )}
+      </section>
     </div>
   );
 }

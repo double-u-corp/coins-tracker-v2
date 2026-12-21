@@ -76,7 +76,17 @@ export function analyze(candles: Candle[]) {
   const resistance = Math.max(...recent.map((x) => x.high));
   const smaBefore = candles.slice(-25, -5).reduce((s, x) => s + x.close, 0) / 20;
   const smaUp = last.close > sma20 && sma20 > smaBefore; // above a rising 20 SMA
-  return { open: last.open, high: last.high, low: last.low, close: last.close, sma20, smaUp, atr, support, resistance, score, reasons, direction, rsi: r, ...m, volume: last.volume, avgVolume: avgVol, volumeRatio: ratio, candleTs: last.ts };
+  // Last 4 completed candles: price change and estimated buying share (close position in range, weighted by traded value)
+  const last4 = candles.slice(-4);
+  const chg4 = (last.close / last4[0].open - 1) * 100;
+  let boughtValue = 0, tradedValue = 0;
+  for (const x of last4) {
+    const range = x.high - x.low, value = x.volume * x.close;
+    boughtValue += value * (range > 0 ? (x.close - x.low) / range : 0.5);
+    tradedValue += value;
+  }
+  const buy4 = tradedValue > 0 ? (boughtValue / tradedValue) * 100 : null;
+  return { chg4, buy4, open: last.open, high: last.high, low: last.low, close: last.close, sma20, smaUp, atr, support, resistance, score, reasons, direction, rsi: r, ...m, volume: last.volume, avgVolume: avgVol, volumeRatio: ratio, candleTs: last.ts };
 }
 
 export type Analysis = NonNullable<ReturnType<typeof analyze>>;
