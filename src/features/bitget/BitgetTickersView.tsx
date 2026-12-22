@@ -1,9 +1,10 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import BitgetFlowPanel from "./BitgetFlowPanel";
+import BitgetMoversPanel from "./BitgetMoversPanel";
 import BitgetBookPanel from "./BitgetBookPanel";
 import BitgetCatalystPanel from "./BitgetCatalystPanel";
-import BitgetMoversPanel from "./BitgetMoversPanel";
+import BitgetSizePanel from "./BitgetSizePanel";
 import CardSignal, { labelOf, withStreak, type SignalResult } from "./BitgetCardSignal";
 
 const STORAGE_KEY = "bitget-tickers-v1";
@@ -481,9 +482,12 @@ export default function BitgetTickersView() {
 
       <BitgetMoversPanel coins={rows.filter((r) => r.available).map((r) => ({ name: r.name, symbol: r.bitgetSymbol }))} />
 
+
       <BitgetBookPanel coins={rows.filter((r) => r.available).map((r) => ({ name: r.name, symbol: r.bitgetSymbol }))} />
 
       <BitgetCatalystPanel rows={rows} signals={signals} />
+
+      <BitgetSizePanel coins={rows.filter((r) => r.available).map((r) => ({ name: r.name, price: r.lastPrice }))} />
 
       <section className="rounded-xl border border-slate-300 bg-white p-3 text-slate-800">
         <button type="button" aria-expanded={fetchOpen} onClick={() => setFetchOpen(!fetchOpen)} className="w-full rounded-md border border-indigo-500 bg-indigo-600 px-3 py-2 text-xs font-bold text-white sm:w-auto">

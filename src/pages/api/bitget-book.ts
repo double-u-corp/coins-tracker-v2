@@ -22,7 +22,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   const symbol = String(req.query.symbol || "").toUpperCase();
   if (!/^[A-Z0-9]{2,20}USDT$/.test(symbol)) return res.status(400).json({ error: "Bad symbol" });
   const hit = cache.get(symbol);
-  if (hit && Date.now() < hit.until) return res.status(200).json(hit.data);
+  if (hit && !req.query.fresh && Date.now() < hit.until) return res.status(200).json(hit.data);
   try {
     const [book, fills] = await Promise.all([
       get(`orderbook?category=SPOT&symbol=${symbol}&limit=1000`),
@@ -46,6 +46,8 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
         return { from: lo, to: hi, value: l.filter(([p]) => p >= lo && p < hi).reduce((s, [p, q]) => s + p * q, 0) };
       });
     const bidValue = value(bidsIn), askValue = value(asksIn);
+    const big = (l: [number, number][]) =>
+      [...l].sort((a, b) => b[0] * b[1] - a[0] * a[1]).slice(0, 5).map(([p, q]) => ({ price: p, size: q, value: p * q, dist: (p / mid - 1) * 100 }));
     let f: { buyPct: number; n: number; minutes: number } | null = null;
     if (Array.isArray(fills) && fills.length) {
       let buy = 0, total = 0, newest = 0, oldest = Infinity;
@@ -63,6 +65,8 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       buyPct: bidValue + askValue > 0 ? (bidValue / (bidValue + askValue)) * 100 : 50,
       bidWall: wall(bidsIn), askWall: wall(asksIn),
       ladder: { asks: bucket(asksIn, 1), bids: bucket(bidsIn, -1) },
+      levels: { bids: bidsIn.slice(0, 50), asks: asksIn.slice(0, 50) }, // nearest the price first, as [price, size]
+      bigBids: big(bidsIn), bigAsks: big(asksIn),
       fills: f, at: Date.now(),
     };
     cache.set(symbol, { until: Date.now() + 20_000, data });

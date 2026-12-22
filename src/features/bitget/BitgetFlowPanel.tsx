@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 
-const FLOW_KEY = "bitget-flow-v3";
+const FLOW_KEY = "bitget-flow-v4"; // v4: built from 15m candles
 const BLOCKS = 6; // 4-hour blocks, matching the 4H candles
 type Cell = { buy: number; sell: number };
 type Grid = Cell[][]; // [Date.getDay()][block]
@@ -63,6 +63,7 @@ export default function BitgetFlowPanel({ coins }: { coins: { name: string; symb
     try {
       localStorage.removeItem("bitget-flow-v1");
       localStorage.removeItem("bitget-flow-v2"); // older formats
+      localStorage.removeItem("bitget-flow-v3");
       const saved: Flow | null = JSON.parse(localStorage.getItem(FLOW_KEY) || "null");
       if (saved?.coins) setFlow(saved);
     } catch {
@@ -90,7 +91,7 @@ export default function BitgetFlowPanel({ coins }: { coins: { name: string; symb
           cell.sell += sell;
         }
         saved[c.name] = days;
-        hours = Math.max(hours, j.rows.length);
+        hours = Math.max(hours, j.rows.length / 4); // 4 candles of 15m per hour
       } catch {
         failed++;
       }
@@ -109,7 +110,7 @@ export default function BitgetFlowPanel({ coins }: { coins: { name: string; symb
     if (coin && !saved[coin]) setCoin("");
   };
 
-  const nextAt = flow ? (Math.floor(flow.at / 36e5) + 1) * 36e5 : 0;
+  const nextAt = flow ? (Math.floor(flow.at / 9e5) + 1) * 9e5 : 0; // next 15m candle close
   const total = useMemo(() => gridOf(Object.values(flow?.coins ?? {})), [flow]);
   const starts = useMemo(() => {
     const out: Record<number, number[]> = {};
@@ -240,8 +241,8 @@ export default function BitgetFlowPanel({ coins }: { coins: { name: string; symb
               <p className="text-[11px] text-slate-500">Tap a time to see which coins were buying or selling then.</p>
               <p className="font-bold text-indigo-700">
                 {now >= nextAt
-                  ? "A new hourly candle is ready. Press Update to refresh."
-                  : `Next update: after ${new Date(nextAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}, when a new hourly candle closes. Once a day is plenty for a weekly pattern.`}
+                  ? "A new 15m candle is ready. Press Update to refresh."
+                  : `Next update: after ${new Date(nextAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}, when a new 15m candle closes. Once a day is plenty for a weekly pattern.`}
               </p>
               <p className="text-[11px] text-slate-500">The first and last day cover only part of their 24 hours, because the window is the last 168 hours.</p>
               {DAYS.map((name, i) => {
@@ -276,7 +277,7 @@ export default function BitgetFlowPanel({ coins }: { coins: { name: string; symb
           )}
           {flow && (
             <p className="text-[11px] text-slate-500">
-              Numbers are the % of traded value estimated as buying (50 is balanced). Times are in your browser's time zone. This is an estimate from where each hourly candle closed in its range, not real order-by-order data, and a week is a small sample. Not a prediction.
+              Numbers are the % of traded value estimated as buying (50 is balanced). Times are in your browser's time zone. This is an estimate from where each 15m candle closed in its range, not real order-by-order data, and a week is a small sample. Not a prediction.
             </p>
           )}
         </div>
