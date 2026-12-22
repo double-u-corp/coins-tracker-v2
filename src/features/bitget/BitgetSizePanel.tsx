@@ -42,9 +42,9 @@ export default function BitgetSizePanel({ coins }: { coins: { name: string; pric
   const r = sizePosition({ budgetUsdt: BUDGET_USDT, leverage, entry: num(entry), sl: num(sl), tp: tp.trim() ? num(tp) : undefined, mode: s.mode });
 
   const field = (label: string, el: React.ReactNode) => (
-    <label className="flex flex-col items-center gap-1 text-center font-bold">{label}<span className="w-full font-normal">{el}</span></label>
+    <label className="grid grid-cols-2 items-center gap-3"><span className="text-right font-bold">{label}</span><span>{el}</span></label>
   );
-  const input = "w-full rounded-md border border-slate-300 px-2 py-1 text-center";
+  const input = "w-full rounded-md border border-slate-300 px-2 py-1";
 
   return (
     <section className="rounded-xl border border-slate-300 bg-white p-3 text-xs text-slate-800">
@@ -52,7 +52,7 @@ export default function BitgetSizePanel({ coins }: { coins: { name: string; pric
         {open ? "Hide" : "Show"} position size calculator
       </button>
       {open && (
-        <div className="mx-auto mt-3 flex w-full max-w-xs flex-col gap-3">
+        <div className="mx-auto mt-3 flex w-full max-w-md flex-col gap-2">
           <p className="text-center text-sm font-bold">Budget per trade: {BUDGET_USDT} USDT</p>
           {field("Margin mode", <select value={s.mode} onChange={(e) => set({ mode: e.target.value as Saved["mode"] })} className={input}><option value="isolated">Isolated</option><option value="cross">Cross</option></select>)}
           {field("Leverage", <select value={s.lev} onChange={(e) => set({ lev: e.target.value })} className={input}>{["5", "10", "20", "25", "50"].map((x) => <option key={x} value={x}>{x}x</option>)}<option value="custom">Custom…</option></select>)}

@@ -68,7 +68,7 @@ export function parseWatch(text: string): Watch[] {
   return out.sort((a, b) => a.date.localeCompare(b.date));
 }
 
-export default function BitgetCatalystPanel({ rows, signals }: { rows: RowLike[]; signals: Record<string, SignalResult> }) {
+export default function BitgetCatalystPanel({ rows, signals, autoRun, onAutoDone }: { rows: RowLike[]; signals: Record<string, SignalResult>; autoRun?: boolean; onAutoDone?: () => void }) {
   const [open, setOpen] = useState(false);
   const [picked, setPicked] = useState<string[] | null>(null);
   const [news, setNews] = useState<{ items: News[]; failed: string[]; at: number } | null>(null);
@@ -130,6 +130,13 @@ export default function BitgetCatalystPanel({ rows, signals }: { rows: RowLike[]
     }
     setNewsStatus("");
   };
+
+  // Lets the "Run all" button start this panel and learn when it is done
+  useEffect(() => {
+    if (!autoRun) return;
+    void checkNews().finally(() => onAutoDone?.());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoRun]);
 
   const persist = (next: Entry[]) => {
     setSaved(next);

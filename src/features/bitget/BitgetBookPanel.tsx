@@ -18,7 +18,7 @@ const px = (n: number) => n.toLocaleString(undefined, { maximumSignificantDigits
 const money = (v: number) => (v >= 1e6 ? `${(v / 1e6).toFixed(2)}M` : v >= 1e3 ? `${(v / 1e3).toFixed(1)}K` : v.toFixed(0));
 const pctText = (c: number) => `±${(c * 100).toFixed(c < 0.001 ? 3 : 2)}%`;
 
-export default function BitgetBookPanel({ coins }: { coins: { name: string; symbol: string }[] }) {
+export default function BitgetBookPanel({ coins, autoRun, onAutoDone }: { coins: { name: string; symbol: string }[]; autoRun?: boolean; onAutoDone?: () => void }) {
   const [open, setOpen] = useState(false);
   const [saved, setSaved] = useState<Saved | null>(null);
   const [coin, setCoin] = useState("");
@@ -64,6 +64,13 @@ export default function BitgetBookPanel({ coins }: { coins: { name: string; symb
     setSaved(next);
     if (coin && !rows.some((r) => r.name === coin)) setCoin("");
   };
+
+  // Lets the "Run all" button start this panel and learn when it is done
+  useEffect(() => {
+    if (!autoRun) return;
+    void run().finally(() => onAutoDone?.());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoRun]);
 
   // Update one coin only and keep the rest of the saved order books
   const runOne = async (name: string) => {

@@ -7,7 +7,7 @@ type Saved = { at: number; candleTs: number; failed: number; rows: Row[] };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const pct = (n: number) => `${n >= 0 ? "+" : ""}${n.toFixed(2)}%`;
 
-export default function BitgetMoversPanel({ coins }: { coins: { name: string; symbol: string }[] }) {
+export default function BitgetMoversPanel({ coins, autoRun, onAutoDone }: { coins: { name: string; symbol: string }[]; autoRun?: boolean; onAutoDone?: () => void }) {
   const [open, setOpen] = useState(false);
   const [saved, setSaved] = useState<Saved | null>(null);
   const [status, setStatus] = useState("");
@@ -57,6 +57,13 @@ export default function BitgetMoversPanel({ coins }: { coins: { name: string; sy
     }
     setSaved(next);
   };
+
+  // Lets the "Run all" button start this panel and learn when it is done
+  useEffect(() => {
+    if (!autoRun) return;
+    void run().finally(() => onAutoDone?.());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoRun]);
 
   const top = (rows: Row[], by: (r: Row) => number, dir: 1 | -1, keep: (r: Row) => boolean) =>
     rows.filter(keep).sort((a, b) => dir * (by(b) - by(a))).slice(0, 5);
