@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 const FLOW_KEY = "bitget-flow-v5"; // v5: 15-minute slots
 const SLOTS = 96; // 24 hours x 4
@@ -6,7 +6,7 @@ type Cell = { buy: number; sell: number };
 type Grid = Cell[][]; // [Date.getDay()][slot]
 type Days = Record<number, number[]>; // local day start (ms) -> buy,sell pairs for each of the 96 slots
 type Flow = { at: number; failed: number; hours: number; coins: Record<string, Days> };
-type Sel = { d: number | null; b: number | null }; // null = all
+type Sel = { d: number | null; b: number | null; n?: number }; // null = all; n = how many 15m slots from b (4 = a whole hour)
 
 const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const JS_DAY = [1, 2, 3, 4, 5, 6, 0]; // Date.getDay() value for each name above
@@ -37,7 +37,7 @@ function gridOf(list: Days[]): Grid {
 function sumGrid(g: Grid, sel: Sel): Cell {
   const t = { buy: 0, sell: 0 };
   g.forEach((row, d) => row.forEach((c, b) => {
-    if ((sel.d == null || sel.d === d) && (sel.b == null || sel.b === b)) {
+    if ((sel.d == null || sel.d === d) && (sel.b == null || (b >= sel.b && b < sel.b + (sel.n ?? 1)))) {
       t.buy += c.buy;
       t.sell += c.sell;
     }
@@ -45,28 +45,44 @@ function sumGrid(g: Grid, sel: Sel): Cell {
   return t;
 }
 
-/** 24 hours down, four 15-minute slots across. Each cell is the estimated % of buyers. */
-function SlotGrid({ cells, isOn, onPick }: { cells: Cell[]; isOn?: (b: number) => boolean; onPick?: (b: number) => void }) {
+const FILL = (p: number | null) =>
+  p == null ? "fill-slate-100" : p >= 55 ? "fill-emerald-400" : p >= 52 ? "fill-emerald-200" : p > 48 ? "fill-slate-200" : p > 45 ? "fill-rose-200" : "fill-rose-400";
+const sumCells = (cs: Cell[]) => cs.reduce((t, c) => ({ buy: t.buy + c.buy, sell: t.sell + c.sell }), { buy: 0, sell: 0 });
+const ARMS = [[0, -21], [21, 0], [0, 21], [-21, 0]] as const; // :00 top, :15 right, :30 bottom, :45 left, like a clock face
+
+/** One "molecule" per hour: a big circle for the hour and four small circles for its 15-minute slots. */
+function Molecules({ cells, isOn, onPick }: { cells: Cell[]; isOn?: (b: number, n: number) => boolean; onPick?: (b: number, n: number) => void }) {
+  const circle = (key: string, cx: number, cy: number, r: number, cs: Cell[], b: number, n: number, name: string) => {
+    const on = !!isOn?.(b, n);
+    return (
+      <circle
+        key={key} cx={cx} cy={cy} r={r} role={onPick ? "button" : undefined} aria-label={onPick ? name : undefined} aria-pressed={onPick ? on : undefined}
+        tabIndex={onPick ? 0 : undefined} onClick={onPick ? () => onPick(b, n) : undefined}
+        onKeyDown={onPick ? (e) => { if (e.key === "Enter" || e.key === " ") onPick(b, n); } : undefined}
+        className={`${FILL(share(sumCells(cs)))} ${on ? "stroke-indigo-600" : "stroke-slate-400"} ${onPick ? "cursor-pointer" : ""}`} strokeWidth={on ? 2 : 0.6}
+      />
+    );
+  };
   return (
-    <div className="grid grid-cols-[2.5rem_repeat(4,minmax(0,1fr))] gap-0.5 text-[10px] tabular-nums">
-      <span />
-      {[":00", ":15", ":30", ":45"].map((q) => <span key={q} className="text-center text-slate-500">{q}</span>)}
-      {Array.from({ length: 24 }, (_, h) => (
-        <Fragment key={h}>
-          <span className="self-center text-slate-500">{hourText(h)}</span>
-          {[0, 1, 2, 3].map((q) => {
-            const b = h * 4 + q;
-            const p = share(cells[b]);
-            const cls = `rounded py-0.5 text-center ${tone(p)} ${isOn?.(b) ? "ring-2 ring-indigo-600" : ""}`;
-            const text = p == null ? "—" : Math.round(p);
-            return onPick ? (
-              <button key={q} type="button" aria-pressed={isOn?.(b)} onClick={() => onPick(b)} className={cls}>{text}</button>
-            ) : (
-              <span key={q} className={cls}>{text}</span>
-            );
-          })}
-        </Fragment>
-      ))}
+    <div>
+      <p className="mb-1 text-[10px] text-slate-500">Big circle = the hour (number is % buyers). Small circles = its 15-minute slots: :00 top, :15 right, :30 bottom, :45 left. Green = more buyers, red = more sellers.</p>
+      <div className="grid grid-cols-4 gap-1 sm:grid-cols-6">
+        {Array.from({ length: 24 }, (_, h) => {
+          const four = cells.slice(h * 4, h * 4 + 4);
+          const hp = share(sumCells(four));
+          return (
+            <div key={h} className="flex flex-col items-center">
+              <svg viewBox="-30 -30 60 60" className="w-full max-w-[76px]">
+                {ARMS.map(([x, y], q) => <line key={q} x1={0} y1={0} x2={x} y2={y} className="stroke-slate-300" strokeWidth={0.8} />)}
+                {circle("hour", 0, 0, 13, four, h * 4, 4, `${hourText(h)} hour`)}
+                <text textAnchor="middle" dominantBaseline="central" fontSize="9" fontWeight="bold" className="pointer-events-none fill-slate-900">{hp == null ? "—" : Math.round(hp)}</text>
+                {four.map((c, q) => circle(`q${q}`, ARMS[q][0], ARMS[q][1], 6, [c], h * 4 + q, 1, slotText(h * 4 + q)))}
+              </svg>
+              <span className="text-[10px] text-slate-500">{hourText(h)}</span>
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 }
@@ -166,8 +182,8 @@ export default function BitgetFlowPanel({ coins, autoRun, onAutoDone }: { coins:
   const best = all.length ? all.reduce((a, c) => (c.p! > a.p! ? c : a)) : null;
   const worst = all.length ? all.reduce((a, c) => (c.p! < a.p! ? c : a)) : null;
   const active: Sel | null = sel ?? (best ? { d: best.d, b: best.b } : null);
-  const isOn = (d: number | null) => (b: number) => !!active && active.d === d && active.b === b;
-  const pick = (d: number | null, b: number | null) => { setSel({ d, b }); setShowAll(false); };
+  const isOn = (d: number | null) => (b: number, n: number) => !!active && active.d === d && active.b === b && (active.n ?? 1) === n;
+  const pick = (d: number | null, b: number | null, n = 1) => { setSel({ d, b, n }); setShowAll(false); };
   const jump = (id: string) => requestAnimationFrame(() => document.getElementById(id)?.scrollIntoView({ block: "center" }));
   const label = (x: { d: number; b: number; p: number | null }) => `${DAYS[JS_DAY.indexOf(x.d)]} ${slotText(x.b)} (${x.p!.toFixed(1)}% buyers)`;
   const reset = () => { setCoin(""); setSel(null); setShowAll(false); };
@@ -192,7 +208,7 @@ export default function BitgetFlowPanel({ coins, autoRun, onAutoDone }: { coins:
     );
     return (
       <div className="mt-2 grid gap-2 rounded border border-slate-300 bg-white p-2">
-        <p className="font-bold">{active.d == null ? "All days" : DAYS[JS_DAY.indexOf(active.d)]}, {active.b == null ? "all day" : slotText(active.b)}: coins by % buyers</p>
+        <p className="font-bold">{active.d == null ? "All days" : DAYS[JS_DAY.indexOf(active.d)]}, {active.b == null ? "all day" : (active.n ?? 1) === 4 ? `${hourText(Math.floor(active.b / 4))} hour` : slotText(active.b)}: coins by % buyers</p>
         {part("Mostly buying", "text-emerald-700", buyers)}
         {part("Mostly selling", "text-rose-700", sellers)}
         {(buyers.length > 5 || sellers.length > 5) && (
@@ -209,7 +225,6 @@ export default function BitgetFlowPanel({ coins, autoRun, onAutoDone }: { coins:
   const slots = history.flatMap((h) => h.cells.map((c, b) => ({ ts: h.ts, b, p: share(c) }))).filter((x) => x.p != null);
   const cBest = slots.length ? slots.reduce((a, c) => (c.p! > a.p! ? c : a)) : null;
   const cWorst = slots.length ? slots.reduce((a, c) => (c.p! < a.p! ? c : a)) : null;
-  const sumCells = (cells: Cell[]) => cells.reduce((s, c) => ({ buy: s.buy + c.buy, sell: s.sell + c.sell }), { buy: 0, sell: 0 });
   const coinTotal = sumCells(history.flatMap((h) => h.cells));
 
   return (
@@ -247,20 +262,20 @@ export default function BitgetFlowPanel({ coins, autoRun, onAutoDone }: { coins:
                   <div key={h.ts} className="rounded-lg border border-slate-200 p-2">
                     <button type="button" aria-expanded={on} onClick={() => setOpenDate(on ? null : h.ts)} className={`flex w-full items-center justify-between rounded px-2 py-1 ${tone(share(t))}`}>
                       <b>{dateText(h.ts)}</b>
-                      <b className="tabular-nums">{share(t)?.toFixed(1) ?? "—"}% buyers · {on ? "hide" : "show 15m slots"}</b>
+                      <b className="tabular-nums">{share(t)?.toFixed(1) ?? "—"}% buyers · {on ? "hide" : "show chart"}</b>
                     </button>
-                    {on && <div className="mt-1"><SlotGrid cells={h.cells} /></div>}
+                    {on && <div className="mt-1"><Molecules cells={h.cells} /></div>}
                   </div>
                 );
               })}
-              <p className="text-[11px] text-slate-500">Each cell is one 15-minute slot, 24 hours down and four slots across. — means no completed candle (the first and today's dates are partial).</p>
+              <p className="text-[11px] text-slate-500">Each big circle is an hour and the small ones are its 15-minute slots. — means no completed candle (the first and today's dates are partial).</p>
             </>
           )}
           {flow && !coin && best && worst && (
             <>
               <button type="button" onClick={() => { pick(best.d, best.b); setOpenDay(best.d); jump(`flow-day-${best.d}`); }} className="text-left"><b className="text-emerald-700">Most buying:</b> {label(best)}</button>
               <button type="button" onClick={() => { pick(worst.d, worst.b); setOpenDay(worst.d); jump(`flow-day-${worst.d}`); }} className="text-left"><b className="text-rose-700">Most selling:</b> {label(worst)}</button>
-              <p className="text-[11px] text-slate-500">Open a day to see every 15-minute slot, then tap a slot to see which coins were buying or selling then.</p>
+              <p className="text-[11px] text-slate-500">Open a day to see its chart: one big circle per hour with four small circles for the 15-minute slots. Tap any circle to see which coins were buying or selling then.</p>
               <p className="font-bold text-indigo-700">
                 {now >= nextAt
                   ? "A new 15m candle is ready. Press Update to refresh."
@@ -275,9 +290,9 @@ export default function BitgetFlowPanel({ coins, autoRun, onAutoDone }: { coins:
                   <div key={name} id={`flow-day-${d}`} className="rounded-lg border border-slate-200 p-2">
                     <button type="button" aria-expanded={on} onClick={() => { setOpenDay(on ? null : d); pick(d, null); }} className={`flex w-full items-center justify-between rounded px-2 py-1 ${tone(share(dayTotal))}`}>
                       <b>{name} <span className="font-normal">{dayText(d)}</span></b>
-                      <b className="tabular-nums">{share(dayTotal)?.toFixed(1) ?? "—"}% buyers · {on ? "hide" : "show 15m slots"}</b>
+                      <b className="tabular-nums">{share(dayTotal)?.toFixed(1) ?? "—"}% buyers · {on ? "hide" : "show chart"}</b>
                     </button>
-                    {on && <div className="mt-1"><SlotGrid cells={total[d]} isOn={isOn(d)} onPick={(b) => pick(d, b)} /></div>}
+                    {on && <div className="mt-1"><Molecules cells={total[d]} isOn={isOn(d)} onPick={(b, n) => pick(d, b, n)} /></div>}
                     {lists(d)}
                   </div>
                 );
@@ -285,11 +300,11 @@ export default function BitgetFlowPanel({ coins, autoRun, onAutoDone }: { coins:
               <div id="flow-day-all" className="rounded-lg border border-slate-200 p-2">
                 <button type="button" aria-expanded={openDay === "all"} onClick={() => { setOpenDay(openDay === "all" ? null : "all"); pick(null, null); }} className="flex w-full items-center justify-between rounded bg-slate-100 px-2 py-1">
                   <b>All days</b>
-                  <b>{openDay === "all" ? "hide" : "show 15m slots"}</b>
+                  <b>{openDay === "all" ? "hide" : "show chart"}</b>
                 </button>
                 {openDay === "all" && (
                   <div className="mt-1">
-                    <SlotGrid cells={Array.from({ length: SLOTS }, (_, b) => sumGrid(total, { d: null, b }))} isOn={isOn(null)} onPick={(b) => pick(null, b)} />
+                    <Molecules cells={Array.from({ length: SLOTS }, (_, b) => sumGrid(total, { d: null, b }))} isOn={isOn(null)} onPick={(b, n) => pick(null, b, n)} />
                   </div>
                 )}
                 {lists(null)}
@@ -298,7 +313,7 @@ export default function BitgetFlowPanel({ coins, autoRun, onAutoDone }: { coins:
           )}
           {flow && (
             <p className="text-[11px] text-slate-500">
-              Each cell is the estimated % of traded value that was buying in that 15-minute slot (50 is balanced), added up across all your coins. Times are in your browser's time zone. This is an estimate from where each 15m candle closed in its range, not real order-by-order data, and a week is a small sample. Not a prediction.
+              Each circle is the estimated % of traded value that was buying in that hour or 15-minute slot (50 is balanced), added up across all your coins. Times are in your browser's time zone. This is an estimate from where each 15m candle closed in its range, not real order-by-order data, and a week is a small sample. Not a prediction.
             </p>
           )}
         </div>

@@ -1,18 +1,20 @@
 import { useEffect, useState } from "react";
-import { sizePosition } from "@/lib/positionSize";
+import { BUDGET_USDT, planTrade, type Range } from "@/lib/positionSize";
 
 const KEY = "bitget-size-v1";
-const BUDGET_USDT = 15; // fixed margin per trade
-type Saved = { mode: "isolated" | "cross"; lev: string; custom: string };
-const DEFAULT: Saved = { mode: "isolated", lev: "20", custom: "" };
-const num = (s: string) => (s.trim() === "" ? NaN : Number(s));
-const usdt = (n: number) => `${n.toLocaleString(undefined, { maximumFractionDigits: 2 })} USDT`;
+type Saved = { mode: "isolated" | "cross"; lev: string; custom: string; dir: "LONG" | "SHORT" };
+const DEFAULT: Saved = { mode: "isolated", lev: "20", custom: "", dir: "LONG" };
+const num = (s: string) => (s.trim() === "" ? undefined : Number(s));
 const px = (n: number) => n.toLocaleString(undefined, { maximumSignificantDigits: 6 });
+const priceR = (r: Range) => (r.lo === r.hi ? px(r.lo) : `${px(r.lo)} to ${px(r.hi)}`);
+const usdtR = (r: Range) => (r.lo === r.hi ? `${r.lo.toFixed(2)} USDT` : `${r.lo.toFixed(1)} to ${r.hi.toFixed(1)} USDT`);
+const pctR = (r: Range) => (Math.round(r.lo) === Math.round(r.hi) ? `${Math.round(r.lo)}%` : `${Math.round(r.lo)} to ${Math.round(r.hi)}%`);
 
-export default function BitgetSizePanel({ coins }: { coins: { name: string; price: number | null }[] }) {
+export default function BitgetSizePanel({ coins }: { coins: { name: string; price: number | null; atr: number | null }[] }) {
   const [open, setOpen] = useState(false);
   const [s, setS] = useState<Saved>(DEFAULT);
   const [loaded, setLoaded] = useState(false);
+  const [coin, setCoin] = useState("");
   const [entry, setEntry] = useState("");
   const [sl, setSl] = useState("");
   const [tp, setTp] = useState("");
@@ -21,7 +23,7 @@ export default function BitgetSizePanel({ coins }: { coins: { name: string; pric
   useEffect(() => {
     try {
       const saved = JSON.parse(localStorage.getItem(KEY) || "null");
-      if (saved) setS({ mode: saved.mode === "cross" ? "cross" : "isolated", lev: saved.lev ?? DEFAULT.lev, custom: saved.custom ?? "" });
+      if (saved) setS({ mode: saved.mode === "cross" ? "cross" : "isolated", lev: saved.lev ?? DEFAULT.lev, custom: saved.custom ?? "", dir: saved.dir === "SHORT" ? "SHORT" : "LONG" });
     } catch {
       /* ignore bad storage */
     }
@@ -38,8 +40,9 @@ export default function BitgetSizePanel({ coins }: { coins: { name: string; pric
   }, [s, loaded]);
 
   const set = (patch: Partial<Saved>) => { setS({ ...s, ...patch }); setShown(false); };
-  const leverage = s.lev === "custom" ? num(s.custom) : Number(s.lev);
-  const r = sizePosition({ budgetUsdt: BUDGET_USDT, leverage, entry: num(entry), sl: num(sl), tp: tp.trim() ? num(tp) : undefined, mode: s.mode });
+  const leverage = s.lev === "custom" ? Number(s.custom) : Number(s.lev);
+  const picked = coins.find((c) => c.name === coin);
+  const r = planTrade({ budgetUsdt: BUDGET_USDT, leverage, entry: Number(entry), dir: s.dir, atr: picked?.atr, sl: num(sl), tp: num(tp), mode: s.mode });
 
   const field = (label: string, el: React.ReactNode) => (
     <label className="grid grid-cols-2 items-center gap-3"><span className="text-right font-bold">{label}</span><span>{el}</span></label>
@@ -54,30 +57,39 @@ export default function BitgetSizePanel({ coins }: { coins: { name: string; pric
       {open && (
         <div className="mx-auto mt-3 flex w-full max-w-md flex-col gap-2">
           <p className="text-center text-sm font-bold">Budget per trade: {BUDGET_USDT} USDT</p>
-          {field("Margin mode", <select value={s.mode} onChange={(e) => set({ mode: e.target.value as Saved["mode"] })} className={input}><option value="isolated">Isolated</option><option value="cross">Cross</option></select>)}
-          {field("Leverage", <select value={s.lev} onChange={(e) => set({ lev: e.target.value })} className={input}>{["5", "10", "20", "25", "50"].map((x) => <option key={x} value={x}>{x}x</option>)}<option value="custom">Custom…</option></select>)}
-          {s.lev === "custom" && field("Custom leverage (x)", <input type="number" min="1" max="125" inputMode="decimal" value={s.custom} onChange={(e) => set({ custom: e.target.value })} className={input} />)}
-          {coins.length > 0 && field("Fill entry from a coin", (
-            <select value="" onChange={(e) => { const c = coins.find((x) => x.name === e.target.value); if (c?.price) { setEntry(String(c.price)); setShown(false); } }} className={input}>
-              <option value="">Coin price…</option>
+          {field("Coin", (
+            <select value={coin} onChange={(e) => { const c = coins.find((x) => x.name === e.target.value); setCoin(e.target.value); if (c?.price) setEntry(String(c.price)); setShown(false); }} className={input}>
+              <option value="">Pick a coin…</option>
               {coins.filter((c) => c.price).map((c) => <option key={c.name} value={c.name}>{c.name} {px(c.price!)}</option>)}
             </select>
           ))}
-          {field("Plan entry price (USDT)", <input type="number" min="0" inputMode="decimal" value={entry} onChange={(e) => { setEntry(e.target.value); setShown(false); }} className={input} />)}
-          {field("Plan SL price (USDT)", <input type="number" min="0" inputMode="decimal" value={sl} onChange={(e) => { setSl(e.target.value); setShown(false); }} className={input} />)}
-          {field("Plan TP price (USDT, optional)", <input type="number" min="0" inputMode="decimal" placeholder="leave empty" value={tp} onChange={(e) => { setTp(e.target.value); setShown(false); }} className={input} />)}
+          {field("Direction", <select value={s.dir} onChange={(e) => set({ dir: e.target.value as Saved["dir"] })} className={input}><option value="LONG">Long</option><option value="SHORT">Short</option></select>)}
+          {field("Margin mode", <select value={s.mode} onChange={(e) => set({ mode: e.target.value as Saved["mode"] })} className={input}><option value="isolated">Isolated</option><option value="cross">Cross</option></select>)}
+          {field("Leverage", <select value={s.lev} onChange={(e) => set({ lev: e.target.value })} className={input}>{["5", "10", "20", "25", "50"].map((x) => <option key={x} value={x}>{x}x</option>)}<option value="custom">Custom…</option></select>)}
+          {s.lev === "custom" && field("Custom leverage (x)", <input type="number" min="1" max="125" inputMode="decimal" value={s.custom} onChange={(e) => set({ custom: e.target.value })} className={input} />)}
+          {field("Plan entry (USDT)", <input type="number" min="0" inputMode="decimal" value={entry} onChange={(e) => { setEntry(e.target.value); setShown(false); }} className={input} />)}
+          {field("My own SL (optional)", <input type="number" min="0" inputMode="decimal" placeholder="empty = suggest" value={sl} onChange={(e) => { setSl(e.target.value); setShown(false); }} className={input} />)}
+          {field("My own TP (optional)", <input type="number" min="0" inputMode="decimal" placeholder="empty = suggest" value={tp} onChange={(e) => { setTp(e.target.value); setShown(false); }} className={input} />)}
           <button type="button" onClick={() => setShown(true)} className="rounded-md bg-indigo-600 py-2 font-bold text-white">Compute</button>
           {shown && !r.ok && <p role="alert" className="text-center text-rose-700">{r.error}</p>}
           {shown && r.ok && (
-            <div className="flex flex-col gap-1 text-center tabular-nums">
-              <p className="text-sm"><b>Trade {px(r.coins)} coins</b> <span className={r.side === "LONG" ? "font-bold text-emerald-700" : "font-bold text-rose-700"}>({r.side}, from your SL)</span></p>
-              <p>Margin {usdt(r.marginUsdt)} at {leverage}x {r.mode}: position worth {usdt(r.notionalUsdt)}</p>
-              <p>Loss if the SL hits: <b className="text-rose-700">{usdt(r.lossUsdt)}</b> ({r.lossPct.toFixed(0)}% of your margin)</p>
-              {r.tp && (r.tp.wrongSide ? <p className="text-amber-700">TP is on the wrong side of your entry for a {r.side}.</p> : <p>If TP hits: <b className="text-emerald-700">+{usdt(r.tp.profitUsdt)}</b> (reward to risk {r.tp.rr.toFixed(2)} : 1)</p>)}
+            <div className="flex flex-col gap-2 tabular-nums">
+              <p className="text-center text-sm"><b>Trade about {px(r.coins)} coins</b> <span className={r.side === "LONG" ? "font-bold text-emerald-700" : "font-bold text-rose-700"}>({r.side})</span></p>
+              <p className="text-center">Margin {r.marginUsdt} USDT at {leverage}x {r.mode}, position about {Math.round(r.notionalUsdt)} USDT</p>
+              <div className="rounded-lg border border-slate-200 p-2">
+                <p><b>1. Entry</b> {px(Number(entry))}</p>
+                <p className="mt-1"><b className="text-indigo-700">2. First target to watch (TP1):</b> about {priceR(r.tp1)}</p>
+                <p className="pl-3">When price touches it, move your SL to break-even (about {px(r.breakEven)}, covers fees) or lock a small profit (about {priceR(r.smallProfit)}). At TP1 you would be up about {usdtR(r.tp1Gain)}.</p>
+                <p className="mt-1"><b className="text-rose-700">3. Plan SL:</b> about {priceR(r.sl)}</p>
+                <p className="pl-3">If it hits, you lose about <b className="text-rose-700">{usdtR(r.loss)}</b> ({pctR(r.lossPct)} of your margin).</p>
+                <p className="mt-1"><b className="text-emerald-700">4. Plan TP:</b> about {priceR(r.tp)}</p>
+                <p className="pl-3">If it hits, you gain about <b className="text-emerald-700">{usdtR(r.gain)}</b>.</p>
+              </div>
+              <p className="text-slate-600">{r.basis === "atr" ? `Levels come from this coin's average hourly range (about ${r.atrPct?.toFixed(2)}% of price): SL at 1.5 times that, TP1 at the same distance as the SL, and TP at twice it. They are shown as rough ranges, not exact prices.` : "Levels use your own SL (and TP if you entered one)."}</p>
               {r.liq != null && <p>Estimated liquidation: {px(r.liq)} USDT{r.mode === "cross" ? " (if only this margin backed the trade)" : ""}</p>}
-              {r.liqFirst && <p role="alert" className="font-bold text-rose-700">{r.mode === "isolated" ? "Liquidation comes before your SL. Lower the leverage or move the SL closer." : "Your SL is beyond this trade's own liquidation level. In cross, your other balance would be used to keep it open."}</p>}
-              {r.mode === "cross" && <p className="text-slate-600">Cross uses your whole account balance as margin, so a losing trade can cost more than the {usdt(r.marginUsdt)} you planned.</p>}
-              <p className="text-slate-500">Round the coin amount down to the step the exchange allows. Fees and funding are not included. The side comes from where you put the SL, below the entry for a long and above it for a short. Liquidation uses an assumed 0.5% maintenance rate, so check the exchange's own figure.</p>
+              {r.liqFirst && <p role="alert" className="font-bold text-rose-700">{r.mode === "isolated" ? "Liquidation can come before this SL. Lower the leverage or use a closer SL." : "This SL is beyond the trade's own liquidation level. In cross, your other balance would be used to keep it open."}</p>}
+              {r.mode === "cross" && <p className="text-slate-600">Cross uses your whole account balance as margin, so a losing trade can cost more than the {r.marginUsdt} USDT you planned.</p>}
+              <p className="text-slate-500">Moving the SL to break-even helps, but a normal shake can still stop you out near zero before the real move, and it does not guarantee a profit. This page cannot move the SL for you: set a price alert at TP1, or a conditional order on Bitget. Stop orders can slip in fast markets. Round the coin amount down to the exchange's step. Fees and funding are not included, and liquidation assumes a 0.5% maintenance rate.</p>
             </div>
           )}
         </div>

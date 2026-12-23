@@ -5,12 +5,13 @@ import BitgetMoversPanel from "./BitgetMoversPanel";
 import BitgetBookPanel from "./BitgetBookPanel";
 import BitgetCatalystPanel from "./BitgetCatalystPanel";
 import BitgetSizePanel from "./BitgetSizePanel";
+import BitgetSummaryPanel from "./BitgetSummaryPanel";
 import CardSignal, { labelOf, withStreak, type SignalResult } from "./BitgetCardSignal";
 
 const STORAGE_KEY = "bitget-tickers-v1";
 const SIGNAL_KEY = "bitget-signals-v1";
 // Order the "Run all" button works through, one after another to stay inside Bitget's rate limits
-const STAGES = [["prices", "Prices and signals"], ["flow", "Buyers vs sellers"], ["movers", "15m movers"], ["book", "Order books"], ["news", "Bitget announcements"]] as const;
+const STAGES = [["prices", "Prices and signals"], ["flow", "Buyers vs sellers"], ["movers", "15m movers"], ["book", "Order books"], ["news", "Bitget announcements"], ["summary", "Summary note"]] as const;
 const WHALE_KEY = "bitget-whale-v1";
 type WhaleSet = { m15: number | null; h1: number | null; h4: number | null };
 type Whale = { cur: WhaleSet & { at: number }; prev: WhaleSet | null };
@@ -473,7 +474,7 @@ export default function BitgetTickersView() {
           <button type="button" disabled={!!stage || loading} onClick={() => void runAll()} className="rounded-md border border-indigo-500 bg-indigo-600 px-3 py-2 text-xs font-bold text-white disabled:opacity-60">
             {stage ? `Step ${stageIndex + 1} of ${STAGES.length}: ${STAGES[stageIndex][1]}…` : "▶ Run all"}
           </button>
-          {!stage && <span className="max-w-[16rem] text-right text-[10px] text-slate-500">Runs every fetch below, one after another (about 5 minutes). The size calculator is not included.</span>}
+          {!stage && <span className="max-w-[16rem] text-right text-[10px] text-slate-500">Runs every fetch below, one after another (about 5 minutes), then writes the summary note. The size calculator is not included.</span>}
         </div>
       </div>
       <p className="rounded-md border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">
@@ -509,9 +510,11 @@ export default function BitgetTickersView() {
 
       <BitgetBookPanel coins={rows.filter((r) => r.available).map((r) => ({ name: r.name, symbol: r.bitgetSymbol }))} autoRun={stage === "book"} onAutoDone={() => advance("book")} />
 
-      <BitgetCatalystPanel rows={rows} signals={signals} autoRun={stage === "news"} onAutoDone={() => setStage(null)} />
+      <BitgetCatalystPanel rows={rows} signals={signals} autoRun={stage === "news"} onAutoDone={() => advance("news")} />
 
-      <BitgetSizePanel coins={rows.filter((r) => r.available).map((r) => ({ name: r.name, price: r.lastPrice }))} />
+      <BitgetSummaryPanel rows={rows} signals={signals} mood={{ label: mood.label, frames: mood.frames }} whale={whale ? { m15: whale.cur.m15, h1: whale.cur.h1 } : null} autoRun={stage === "summary"} onAutoDone={() => setStage(null)} />
+
+      <BitgetSizePanel coins={rows.filter((r) => r.available).map((r) => ({ name: r.name, price: r.lastPrice, atr: signals[r.symbol]?.timeframes?.["1H"]?.atr ?? null }))} />
 
       <section className="rounded-xl border border-slate-300 bg-white p-3 text-slate-800">
         <button type="button" aria-expanded={fetchOpen} onClick={() => setFetchOpen(!fetchOpen)} className="w-full rounded-md border border-indigo-500 bg-indigo-600 px-3 py-2 text-xs font-bold text-white sm:w-auto">

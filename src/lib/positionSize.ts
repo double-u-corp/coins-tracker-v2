@@ -1,37 +1,67 @@
+export const BUDGET_USDT = 10; // fixed margin per trade
 const MMR = 0.005; // assumed maintenance margin rate, for the liquidation estimate only
+const FEE = 0.0012; // assumed round-trip fee as a fraction of price (about 0.06% each way)
+const SL_ATR = 1.5; // suggested stop distance in average hourly ranges
+const SPREAD = 0.15; // suggested levels are shown as a range of plus or minus 15%
 
-export type SizeInput = {
-  budgetUsdt: number; leverage: number; entry: number; sl: number; tp?: number; // all prices in USDT
+export type Range = { lo: number; hi: number };
+export type PlanInput = {
+  budgetUsdt: number; leverage: number; entry: number; dir: "LONG" | "SHORT";
+  atr?: number | null; // the coin's average hourly range, in USDT, used when you give no SL
+  sl?: number; tp?: number; // optional own levels, used exactly
   mode: "isolated" | "cross";
 };
-type TpResult = null | { wrongSide: true } | { wrongSide: false; profitUsdt: number; rr: number };
-export type SizeResult =
+export type PlanResult =
   | { ok: false; error: string }
   | {
-      ok: true; side: "LONG" | "SHORT"; coins: number; marginUsdt: number; notionalUsdt: number;
-      lossUsdt: number; lossPct: number; liq: number | null; liqFirst: boolean; mode: "isolated" | "cross";
-      tp: TpResult;
+      ok: true; side: "LONG" | "SHORT"; mode: "isolated" | "cross"; basis: "atr" | "manual"; atrPct: number | null;
+      coins: number; marginUsdt: number; notionalUsdt: number;
+      sl: Range; loss: Range; lossPct: Range;
+      tp1: Range; tp1Gain: Range; breakEven: number; smallProfit: Range;
+      tp: Range; gain: Range;
+      liq: number | null; liqFirst: boolean;
     };
 
-/** How many coins a fixed USDT margin buys at the chosen leverage, and what the stop loss costs. */
-export function sizePosition(i: SizeInput): SizeResult {
-  const err = (error: string): SizeResult => ({ ok: false, error });
-  const { budgetUsdt: B, leverage: L, entry: E, sl: S, tp: T } = i;
+/** Rough trade plan: coins for a fixed margin, a stop, a first target to watch, and a final target, with rough ranges. */
+export function planTrade(i: PlanInput): PlanResult {
+  const err = (error: string): PlanResult => ({ ok: false, error });
+  const { budgetUsdt: B, leverage: L, entry: E } = i;
   if (!(B > 0)) return err("Budget must be above 0.");
   if (!(L >= 1 && L <= 125)) return err("Leverage must be between 1 and 125.");
-  if (!(E > 0) || !(S > 0)) return err("Enter a plan entry price and a plan SL price.");
-  if (E === S) return err("Entry and SL cannot be the same price.");
-  const side = S < E ? "LONG" : "SHORT";
-  const dir = side === "LONG" ? 1 : -1;
-  const coins = (B * L) / E;
-  const loss = coins * Math.abs(E - S);
-  const liq = L > 1 ? E * (1 - dir * (1 / L - MMR)) : null;
-  const liqFirst = liq != null && (side === "LONG" ? S <= liq : S >= liq);
-  let tp: TpResult = null;
-  if (T != null && T > 0) {
-    tp = (side === "LONG" ? T <= E : T >= E)
-      ? { wrongSide: true }
-      : { wrongSide: false, profitUsdt: coins * Math.abs(T - E), rr: Math.abs(T - E) / Math.abs(E - S) };
+  if (!(E > 0)) return err("Enter a plan entry price (or pick a coin).");
+  const g = i.dir === "LONG" ? 1 : -1;
+
+  let risk: number, spread: number, basis: "atr" | "manual";
+  if (i.sl != null && !Number.isNaN(i.sl)) {
+    if (!(i.sl > 0) || (E - i.sl) * g <= 0) return err(`Your SL must be ${g > 0 ? "below" : "above"} the entry for a ${i.dir}.`);
+    risk = Math.abs(E - i.sl); spread = 0; basis = "manual";
+  } else if (i.atr != null && i.atr > 0) {
+    risk = SL_ATR * i.atr; spread = SPREAD; basis = "atr";
+  } else return err("No price range for this coin yet. Fetch prices and signals and pick the coin, or enter your own SL.");
+
+  let reward = 2 * risk, rewardSpread = spread;
+  if (i.tp != null && !Number.isNaN(i.tp)) {
+    if (!(i.tp > 0) || (i.tp - E) * g <= 0) return err(`Your TP must be ${g > 0 ? "above" : "below"} the entry for a ${i.dir}.`);
+    reward = Math.abs(i.tp - E); rewardSpread = 0;
   }
-  return { ok: true, side, coins, marginUsdt: B, notionalUsdt: B * L, lossUsdt: loss, lossPct: (loss / B) * 100, liq, liqFirst, mode: i.mode, tp };
+
+  const coins = (B * L) / E;
+  // a price range at distance d from the entry; side +1 = toward profit, -1 = toward loss
+  const band = (d: number, s: number, side: 1 | -1): Range => {
+    const a = E + side * g * d * (1 - s), b = E + side * g * d * (1 + s);
+    return { lo: Math.min(a, b), hi: Math.max(a, b) };
+  };
+  const money = (d: number, s: number): Range => ({ lo: coins * d * (1 - s), hi: coins * d * (1 + s) });
+  const sl = band(risk, spread, -1);
+  if (sl.lo <= 0) return err("The suggested SL would be below zero. Enter your own SL.");
+  const loss = money(risk, spread);
+  const liq = L > 1 ? E * (1 - g * (1 / L - MMR)) : null;
+  return {
+    ok: true, side: i.dir, mode: i.mode, basis, atrPct: i.atr ? (i.atr / E) * 100 : null,
+    coins, marginUsdt: B, notionalUsdt: B * L,
+    sl, loss, lossPct: { lo: (loss.lo / B) * 100, hi: (loss.hi / B) * 100 },
+    tp1: band(risk, spread, 1), tp1Gain: money(risk, spread), breakEven: E * (1 + g * FEE), smallProfit: band(0.25 * risk, spread, 1),
+    tp: band(reward, rewardSpread, 1), gain: money(reward, rewardSpread),
+    liq, liqFirst: liq != null && (g > 0 ? sl.lo <= liq : sl.hi >= liq),
+  };
 }
