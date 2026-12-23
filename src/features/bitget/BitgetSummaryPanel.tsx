@@ -9,6 +9,31 @@ type RowLike = { name: string; symbol: string; bitgetSymbol: string; lastPrice: 
 type Note = { id: number; at: number; lean: string; text: string };
 type Frame = { tf: string; bull: number; bear: number; mixed: number };
 
+/** Bold text inside a line: **like this**. */
+function inline(text: string, key: string) {
+  return text.split(/(\*\*[^*]+\*\*)/g).map((p, i) => (p.startsWith("**") && p.endsWith("**") ? <b key={`${key}${i}`}>{p.slice(2, -2)}</b> : p));
+}
+
+/** Tiny markdown viewer for the note: ## and ### headings, - bullets, **bold** and paragraphs. */
+export function Markdown({ text }: { text: string }) {
+  const out: React.ReactNode[] = [];
+  let list: string[] = [];
+  const flush = (k: number) => {
+    if (!list.length) return;
+    out.push(<ul key={`ul${k}`} className="my-1 list-disc space-y-0.5 pl-5">{list.map((l, i) => <li key={i}>{inline(l, `${k}-${i}`)}</li>)}</ul>);
+    list = [];
+  };
+  text.split("\n").forEach((line, n) => {
+    if (line.startsWith("- ")) { list.push(line.slice(2)); return; }
+    flush(n);
+    if (line.startsWith("### ")) out.push(<h4 key={n} className="mt-3 rounded bg-slate-100 px-2 py-1 font-bold">{inline(line.slice(4), `h${n}`)}</h4>);
+    else if (line.startsWith("## ")) out.push(<h3 key={n} className="mt-4 border-b border-slate-300 pb-0.5 text-sm font-bold text-indigo-800">{inline(line.slice(3), `h${n}`)}</h3>);
+    else if (line.trim()) out.push(<p key={n} className="my-1">{inline(line, `p${n}`)}</p>);
+  });
+  flush(-1);
+  return <div className="text-[13px] leading-snug">{out}</div>;
+}
+
 function read<T>(key: string): T | null {
   try {
     return JSON.parse(localStorage.getItem(key) || "null");
@@ -45,7 +70,8 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, autoRun
         name: r.name, price: r.lastPrice,
         labels: { m15: labelOf(sg?.m15), h1: labelOf(sg), h4: labelOf(sg?.h4) },
         rsi1h: sg?.timeframes?.["1H"]?.rsi ?? null, atr1h: sg?.timeframes?.["1H"]?.atr ?? null,
-        candle: sg?.timeframes?.["1H"]?.high != null ? { high: sg.timeframes["1H"]!.high, low: sg.timeframes["1H"]!.low } : null,
+        candle: sg?.timeframes?.["1H"]?.high != null ? { open: sg.timeframes["1H"]!.open, high: sg.timeframes["1H"]!.high, low: sg.timeframes["1H"]!.low, close: sg.timeframes["1H"]!.close, ts: sg.timeframes["1H"]!.candleTs } : null,
+        rise4h: sg?.timeframes?.["1H"]?.chg4 ?? null,
         dir15: sg?.timeframes?.["15m"]?.direction ?? null, dir1h: sg?.timeframes?.["1H"]?.direction ?? null, hourPct: sg?.timeframes?.["15m"]?.chg4 ?? null,
         book: b ? { bidsPct: b.buyPct, fillsBuyPct: b.fills?.buyPct ?? null } : null,
         flaggedConfirmed: flags.some((f) => f.pair === r.symbol && f.confirmed),
@@ -101,7 +127,7 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, autoRun
           {latest && (
             <div className="rounded-lg border border-slate-200 p-2">
               <p className="mb-1 font-bold">{new Date(latest.at).toLocaleString()}</p>
-              <p className="whitespace-pre-wrap text-[13px] leading-snug">{latest.text}</p>
+              <Markdown text={latest.text} />
             </div>
           )}
           {notes.length > 1 && (
@@ -113,7 +139,7 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, autoRun
               {notes.slice(1).map((n) => (
                 <details key={n.id} className="rounded border border-slate-200 p-2">
                   <summary className="cursor-pointer">{new Date(n.at).toLocaleString()} · leaning {n.lean}</summary>
-                  <p className="mt-1 whitespace-pre-wrap">{n.text}</p>
+                  <div className="mt-1"><Markdown text={n.text} /></div>
                   <button type="button" onClick={() => save(notes.filter((x) => x.id !== n.id))} className="mt-1 font-bold text-rose-700 underline">Delete</button>
                 </details>
               ))}
