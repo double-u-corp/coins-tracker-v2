@@ -85,6 +85,174 @@ type DayMoversResponse = {
   cachedAtManila?: string;
 };
 
+type MarketLean = "bullish" | "bearish" | "mixed";
+
+type MarketReadSummary = {
+  lean: MarketLean;
+  dayLean: MarketLean;
+  slotLean: MarketLean;
+  recentLean: MarketLean;
+  dayUpShare: number;
+  slotUpShare: number;
+  recentNote: string;
+  lookoutUp: { symbol: string; name: string; note: string }[];
+  lookoutDown: { symbol: string; name: string; note: string }[];
+  unexpected: { symbol: string; name: string; note: string }[];
+  swingWatch: { symbol: string; name: string; note: string }[];
+  headline: string;
+  generatedAt: string;
+};
+
+function leanFromUpShare(upSharePct: number | undefined | null): MarketLean {
+  const u = upSharePct ?? 50;
+  if (u >= 55) return "bullish";
+  if (u <= 45) return "bearish";
+  return "mixed";
+}
+
+function combineLeans(a: MarketLean, b: MarketLean): MarketLean {
+  if (a === b) return a;
+  if (a === "mixed") return b;
+  if (b === "mixed") return a;
+  return "mixed";
+}
+
+function buildMarketReadSummary(
+  day: DayMoversResponse | null,
+  slot: SlotMoversResponse | null
+): MarketReadSummary | null {
+  if (!day && !slot) return null;
+
+  const dayUp = day?.bookUpSharePct ?? 50;
+  const slotUp = slot?.bookUpSharePct ?? 50;
+  const dayLean = day ? leanFromUpShare(day.bookUpSharePct) : "mixed";
+  const slotLean = slot ? leanFromUpShare(slot.bookUpSharePct) : "mixed";
+
+  const recentDays = (day?.days || []).slice(0, 3);
+  let recentBull = 0;
+  let recentBear = 0;
+  for (const d of recentDays) {
+    if (d.bias === "bullish") recentBull++;
+    else recentBear++;
+  }
+  const recentLean: MarketLean =
+    recentDays.length === 0
+      ? "mixed"
+      : recentBull > recentBear
+        ? "bullish"
+        : recentBear > recentBull
+          ? "bearish"
+          : "mixed";
+  const recentNote =
+    recentDays.length === 0
+      ? "No recent day rows"
+      : `Last ${recentDays.length} Manila day(s): ${recentBull} bullish / ${recentBear} bearish` +
+        (recentDays[0]
+          ? ` · latest ${recentDays[0].date} ${recentDays[0].bias} (${(recentDays[0].upSharePct ?? 0).toFixed(0)}% up)`
+          : "");
+
+  let lean = combineLeans(dayLean, slotLean);
+  lean = combineLeans(lean, recentLean);
+
+  const lookoutUp: MarketReadSummary["lookoutUp"] = [];
+  const lookoutDown: MarketReadSummary["lookoutDown"] = [];
+  const seenUp = new Set<string>();
+  const seenDown = new Set<string>();
+
+  for (const c of day?.leanBullish || []) {
+    if (seenUp.has(c.symbol)) continue;
+    seenUp.add(c.symbol);
+    lookoutUp.push({
+      symbol: c.symbol,
+      name: c.name,
+      note: `day lean ${c.upSharePct.toFixed(0)}% up · avg ${(c.avgSignedPct >= 0 ? "+" : "") + c.avgSignedPct.toFixed(2)}%`,
+    });
+  }
+  for (const c of slot?.leanUp || []) {
+    if (seenUp.has(c.symbol)) continue;
+    seenUp.add(c.symbol);
+    lookoutUp.push({
+      symbol: c.symbol,
+      name: c.name,
+      note: `3h lean ${c.upSharePct.toFixed(0)}% up · avg ${(c.avgSignedPct >= 0 ? "+" : "") + c.avgSignedPct.toFixed(2)}%`,
+    });
+  }
+
+  for (const c of day?.leanBearish || []) {
+    if (seenDown.has(c.symbol)) continue;
+    seenDown.add(c.symbol);
+    lookoutDown.push({
+      symbol: c.symbol,
+      name: c.name,
+      note: `day lean ${c.upSharePct.toFixed(0)}% up · avg ${(c.avgSignedPct >= 0 ? "+" : "") + c.avgSignedPct.toFixed(2)}%`,
+    });
+  }
+  for (const c of slot?.leanDown || []) {
+    if (seenDown.has(c.symbol)) continue;
+    seenDown.add(c.symbol);
+    lookoutDown.push({
+      symbol: c.symbol,
+      name: c.name,
+      note: `3h lean ${c.upSharePct.toFixed(0)}% up · avg ${(c.avgSignedPct >= 0 ? "+" : "") + c.avgSignedPct.toFixed(2)}%`,
+    });
+  }
+
+  const unexpected: MarketReadSummary["unexpected"] = [];
+  const latest = recentDays[0];
+  if (latest) {
+    if (latest.bias === "bearish") {
+      for (const m of (latest.topBullish || []).slice(0, 4)) {
+        unexpected.push({
+          symbol: m.symbol,
+          name: m.name,
+          note: `${latest.date}: +${m.pct.toFixed(2)}% while book day was bearish`,
+        });
+      }
+    } else {
+      for (const m of (latest.topBearish || []).slice(0, 4)) {
+        unexpected.push({
+          symbol: m.symbol,
+          name: m.name,
+          note: `${latest.date}: ${m.pct.toFixed(2)}% while book day was bullish`,
+        });
+      }
+    }
+  }
+
+  // High-swing names that aren't already the clear lean leaders
+  const swingWatch: MarketReadSummary["swingWatch"] = [];
+  for (const c of [...(day?.highestSwing || []), ...(slot?.highestSwing || [])].slice(0, 8)) {
+    if (seenUp.has(c.symbol) || seenDown.has(c.symbol)) continue;
+    if (swingWatch.some((x) => x.symbol === c.symbol)) continue;
+    swingWatch.push({
+      symbol: c.symbol,
+      name: c.name,
+      note: `high |move| ~${c.avgAbsPct.toFixed(2)}% avg`,
+    });
+    if (swingWatch.length >= 5) break;
+  }
+
+  const leanWord =
+    lean === "bullish" ? "BULLISH" : lean === "bearish" ? "BEARISH" : "MIXED";
+  const headline = `Market read · ${leanWord} — day book ${(dayUp ?? 50).toFixed(0)}% up · 3h book ${(slotUp ?? 50).toFixed(0)}% up · ${recentNote}`;
+
+  return {
+    lean,
+    dayLean,
+    slotLean,
+    recentLean,
+    dayUpShare: dayUp,
+    slotUpShare: slotUp,
+    recentNote,
+    lookoutUp: lookoutUp.slice(0, 6),
+    lookoutDown: lookoutDown.slice(0, 6),
+    unexpected: unexpected.slice(0, 6),
+    swingWatch,
+    headline,
+    generatedAt: new Date().toISOString(),
+  };
+}
+
 const SLOT_PILL_LABELS: Record<number, string> = {
   2: "2:05",
   5: "5:05",
@@ -164,6 +332,45 @@ export default function CalendarView() {
   const [dayError, setDayError] = useState<string | null>(null);
   const [dayForce, setDayForce] = useState(0);
   const [slotForce, setSlotForce] = useState(0);
+  const [marketRead, setMarketRead] = useState<MarketReadSummary | null>(null);
+  const [marketReadPending, setMarketReadPending] = useState(false);
+  const [marketReadError, setMarketReadError] = useState<string | null>(null);
+
+  /** After both day + 3h refreshes finish, build the market-read summary. */
+  useEffect(() => {
+    if (!marketReadPending) return;
+    if (dayLoading || slotLoading) return;
+    if (dayError && slotError) {
+      setMarketReadError(dayError || slotError || "Failed to load movers");
+      setMarketReadPending(false);
+      return;
+    }
+    const summary = buildMarketReadSummary(dayMovers, slotMovers);
+    if (!summary) {
+      setMarketReadError("No day/3h mover data yet — try again after a poll.");
+      setMarketReadPending(false);
+      return;
+    }
+    setMarketRead(summary);
+    setMarketReadError(null);
+    setMarketReadPending(false);
+  }, [
+    marketReadPending,
+    dayLoading,
+    slotLoading,
+    dayMovers,
+    slotMovers,
+    dayError,
+    slotError,
+  ]);
+
+  const runMarketRead = () => {
+    setMarketReadError(null);
+    setMarketReadPending(true);
+    refreshCalendar();
+    setDayForce((n) => n + 1);
+    setSlotForce((n) => n + 1);
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -403,6 +610,172 @@ export default function CalendarView() {
           </div>
         </div>
       )}
+
+      {/* Market read — refresh day + 3h book, then summarize lean / lookouts */}
+      <section className="rounded-2xl border border-slate-300 bg-gradient-to-br from-slate-50 via-white to-sky-50/50 p-4 shadow-sm space-y-3">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="min-w-0 flex-1">
+            <h2 className="text-base font-extrabold text-slate-900">Market read · day + 3h book</h2>
+            <p className="mt-1 text-[11px] leading-relaxed text-slate-600">
+              Runs <span className="font-semibold">Daily bias</span> and{" "}
+              <span className="font-semibold">3h poll book movers</span>, then summarizes lean
+              (bullish / bearish / mixed), coins to watch, and unexpected moves. Not a buy/sell
+              signal — context for where the book has been headed.
+            </p>
+            <p className="mt-1 text-[10px] font-medium text-slate-600">⏱ {pollHint.line}</p>
+          </div>
+          <button
+            type="button"
+            disabled={marketReadPending || dayLoading || slotLoading}
+            onClick={runMarketRead}
+            className="shrink-0 rounded-md border border-slate-800 bg-slate-900 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-slate-800 disabled:opacity-50"
+          >
+            {marketReadPending || dayLoading || slotLoading
+              ? "Reading market…"
+              : "▶ Run market read"}
+          </button>
+        </div>
+
+        {marketReadError && <AlertBanner variant="error" message={marketReadError} />}
+
+        {marketRead && !marketReadPending && (
+          <div className="space-y-3">
+            <div
+              className={`rounded-xl border px-3 py-2.5 ${
+                marketRead.lean === "bullish"
+                  ? "border-emerald-300 bg-emerald-50/90"
+                  : marketRead.lean === "bearish"
+                    ? "border-rose-300 bg-rose-50/90"
+                    : "border-amber-300 bg-amber-50/90"
+              }`}
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold uppercase tracking-wide ${
+                    marketRead.lean === "bullish"
+                      ? "bg-emerald-600 text-white"
+                      : marketRead.lean === "bearish"
+                        ? "bg-rose-600 text-white"
+                        : "bg-amber-600 text-white"
+                  }`}
+                >
+                  {marketRead.lean}
+                </span>
+                <span className="text-[11px] font-semibold text-slate-800">{marketRead.headline}</span>
+              </div>
+              <div className="mt-2 flex flex-wrap gap-2 text-[10px] font-medium text-slate-600">
+                <span>
+                  Day window: <strong>{marketRead.dayLean}</strong> (
+                  {marketRead.dayUpShare.toFixed(0)}% up)
+                </span>
+                <span>·</span>
+                <span>
+                  3h book: <strong>{marketRead.slotLean}</strong> (
+                  {marketRead.slotUpShare.toFixed(0)}% up)
+                </span>
+                <span>·</span>
+                <span>
+                  Recent days: <strong>{marketRead.recentLean}</strong>
+                </span>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <div className="rounded-lg border border-emerald-100 bg-white/90 p-2.5">
+                <div className="text-[10px] font-bold uppercase tracking-wide text-emerald-800">
+                  Look out · lean up
+                </div>
+                <ul className="mt-1.5 space-y-1">
+                  {marketRead.lookoutUp.length === 0 ? (
+                    <li className="text-[11px] text-slate-500">None clear</li>
+                  ) : (
+                    marketRead.lookoutUp.map((c) => (
+                      <li key={`mu-${c.symbol}`} className="text-[11px]">
+                        <Link
+                          href={`/chart?symbol=${encodeURIComponent(c.symbol)}`}
+                          className="font-bold text-slate-900 hover:text-indigo-600"
+                        >
+                          {c.name}
+                        </Link>
+                        <span className="text-slate-500"> · {c.note}</span>
+                      </li>
+                    ))
+                  )}
+                </ul>
+              </div>
+              <div className="rounded-lg border border-rose-100 bg-white/90 p-2.5">
+                <div className="text-[10px] font-bold uppercase tracking-wide text-rose-800">
+                  Look out · lean down
+                </div>
+                <ul className="mt-1.5 space-y-1">
+                  {marketRead.lookoutDown.length === 0 ? (
+                    <li className="text-[11px] text-slate-500">None clear</li>
+                  ) : (
+                    marketRead.lookoutDown.map((c) => (
+                      <li key={`md-${c.symbol}`} className="text-[11px]">
+                        <Link
+                          href={`/chart?symbol=${encodeURIComponent(c.symbol)}`}
+                          className="font-bold text-slate-900 hover:text-indigo-600"
+                        >
+                          {c.name}
+                        </Link>
+                        <span className="text-slate-500"> · {c.note}</span>
+                      </li>
+                    ))
+                  )}
+                </ul>
+              </div>
+              <div className="rounded-lg border border-amber-100 bg-white/90 p-2.5">
+                <div className="text-[10px] font-bold uppercase tracking-wide text-amber-900">
+                  Unexpected vs latest day bias
+                </div>
+                <ul className="mt-1.5 space-y-1">
+                  {marketRead.unexpected.length === 0 ? (
+                    <li className="text-[11px] text-slate-500">None flagged</li>
+                  ) : (
+                    marketRead.unexpected.map((c) => (
+                      <li key={`ux-${c.symbol}`} className="text-[11px]">
+                        <Link
+                          href={`/chart?symbol=${encodeURIComponent(c.symbol)}`}
+                          className="font-bold text-slate-900 hover:text-indigo-600"
+                        >
+                          {c.name}
+                        </Link>
+                        <span className="text-slate-500"> · {c.note}</span>
+                      </li>
+                    ))
+                  )}
+                </ul>
+              </div>
+              <div className="rounded-lg border border-violet-100 bg-white/90 p-2.5">
+                <div className="text-[10px] font-bold uppercase tracking-wide text-violet-900">
+                  High-swing (noisy)
+                </div>
+                <ul className="mt-1.5 space-y-1">
+                  {marketRead.swingWatch.length === 0 ? (
+                    <li className="text-[11px] text-slate-500">Covered in lean lists</li>
+                  ) : (
+                    marketRead.swingWatch.map((c) => (
+                      <li key={`sw-${c.symbol}`} className="text-[11px]">
+                        <Link
+                          href={`/chart?symbol=${encodeURIComponent(c.symbol)}`}
+                          className="font-bold text-slate-900 hover:text-indigo-600"
+                        >
+                          {c.name}
+                        </Link>
+                        <span className="text-slate-500"> · {c.note}</span>
+                      </li>
+                    ))
+                  )}
+                </ul>
+              </div>
+            </div>
+            <p className="text-[10px] text-slate-500">
+              Built from your poll book only (alts). Confirm on Spot / Bitget before acting.
+            </p>
+          </div>
+        )}
+      </section>
 
       {/* Daily bias · open→close per Manila day (~2 months) */}
       <section className="rounded-2xl border border-teal-200 bg-gradient-to-br from-teal-50/90 via-white to-cyan-50/40 p-4 shadow-sm space-y-4">
