@@ -4,6 +4,8 @@ export type CoinSnap = {
   name: string; price: number | null;
   labels: { m15: string; h1: string; h4: string }; // LONG | SHORT | MONITOR LONG | MONITOR SHORT | WAIT | ""
   rsi1h: number | null; atr1h: number | null;
+  candle: { high: number; low: number } | null; // last completed 1H candle, for the wick
+  dir15: string | null; dir1h: string | null; hourPct: number | null; // 15m / 1H direction and the move over the last hour
   book: { bidsPct: number; fillsBuyPct: number | null } | null;
   flaggedConfirmed: boolean;
 };
@@ -14,7 +16,7 @@ export type SummaryInput = {
   whale: { m15: number | null; h1: number | null } | null;
   coins: CoinSnap[]; leverage: number; mode: "isolated" | "cross";
 };
-export type Idea = { name: string; side: "LONG" | "SHORT"; why: string[]; warn: string[]; plan: Extract<PlanResult, { ok: true }> };
+export type Idea = { name: string; side: "LONG" | "SHORT"; tier: 1 | 2 | 3; why: string[]; warn: string[]; plan: Extract<PlanResult, { ok: true }> };
 export type Summary = { lean: "bullish" | "bearish" | "mixed"; score: number; reasons: string[]; ideas: Idea[]; skipped: string[]; text: string };
 
 const sign = (n: number) => `${n >= 0 ? "+" : ""}${n.toFixed(2)}%`;
@@ -53,16 +55,21 @@ export function buildSummary(i: SummaryInput): Summary {
   const ideas: Idea[] = [];
   const skipped: string[] = [];
   if (lean !== "mixed") {
+    const other = side === "LONG" ? "SHORT" : "LONG";
     const rank = (l: string) => (l === side ? 2 : l === `MONITOR ${side}` ? 1 : 0);
-    const opposed = (l: string) => l === (side === "LONG" ? "SHORT" : "LONG") || l === `MONITOR ${side === "LONG" ? "SHORT" : "LONG"}`;
+    const opposed = (l: string) => l === other || l === `MONITOR ${other}`;
+    const aligned = side === "LONG" ? "Bullish" : "Bearish";
     const scored: (Idea & { pts: number })[] = [];
     for (const c of i.coins) {
       if (c.price == null || !c.labels.m15) continue;
       if (opposed(c.labels.m15) || opposed(c.labels.h1)) continue;
-      let pts = rank(c.labels.m15) + rank(c.labels.h1) + (rank(c.labels.h4) > 0 ? 1 : 0);
-      if (rank(c.labels.m15) + rank(c.labels.h1) === 0) continue;
       if (c.rsi1h != null && ((side === "LONG" && c.rsi1h >= 70) || (side === "SHORT" && c.rsi1h <= 30))) { skipped.push(`${c.name}: 1H RSI ${c.rsi1h.toFixed(0)} is already stretched`); continue; }
-      const why = [`15m ${c.labels.m15 || "n/a"}, 1H ${c.labels.h1 || "n/a"}, 4H ${c.labels.h4 || "n/a"}`];
+      const momentum = c.hourPct == null ? 0 : side === "LONG" ? c.hourPct : -c.hourPct;
+      const labelPts = rank(c.labels.m15) + rank(c.labels.h1);
+      // Tier 1: labels agree. Tier 2: no label yet but the indicators agree or price is moving that way. Tier 3: nothing against it.
+      const tier: 1 | 2 | 3 = labelPts > 0 ? 1 : c.dir1h === aligned || c.dir15 === aligned || momentum >= 0.3 ? 2 : 3;
+      let pts = tier === 1 ? labelPts + (rank(c.labels.h4) > 0 ? 1 : 0) : momentum;
+      const why = tier === 1 ? [`15m ${c.labels.m15}, 1H ${c.labels.h1 || "n/a"}, 4H ${c.labels.h4 || "n/a"}`] : [`no confirmed label yet (15m ${c.labels.m15}, 1H ${c.labels.h1 || "n/a"}); last hour ${c.hourPct == null ? "n/a" : `${c.hourPct >= 0 ? "+" : ""}${c.hourPct.toFixed(2)}%`}`];
       const warn: string[] = [];
       if (c.book) {
         const mine = side === "LONG" ? c.book.bidsPct : 100 - c.book.bidsPct;
@@ -76,11 +83,12 @@ export function buildSummary(i: SummaryInput): Summary {
         }
       } else warn.push("order book not fetched");
       if (c.flaggedConfirmed) warn.push("flagged for an abnormal move, check the catalyst panel first");
-      const plan = planTrade({ budgetUsdt: BUDGET_USDT, leverage: i.leverage, entry: c.price, dir: side, atr: c.atr1h, mode: i.mode });
+      const plan = planTrade({ budgetUsdt: BUDGET_USDT, leverage: i.leverage, entry: c.price, dir: side, atr: c.atr1h, candle: c.candle, mode: i.mode });
       if (!plan.ok) { skipped.push(`${c.name}: ${plan.error}`); continue; }
-      scored.push({ name: c.name, side, why, warn, plan, pts });
+      scored.push({ name: c.name, side, tier, why, warn, plan, pts });
     }
-    ideas.push(...scored.sort((a, b) => b.pts - a.pts).slice(0, 3));
+    // Best tier first, so a weaker match only fills the list when fewer than three coins pass the strict checks
+    ideas.push(...scored.sort((a, b) => a.tier - b.tier || b.pts - a.pts).slice(0, 3));
   }
 
   const lines: string[] = [];
@@ -95,52 +103,20 @@ export function buildSummary(i: SummaryInput): Summary {
     if (lean === "mixed") lines.push("No clear lean, so there is no long-only or short-only plan. Wait for the next run.");
     else {
       lines.push(lean === "bullish" ? "Prepare for long trades only. In the order book, look for more buy orders than sell orders." : "Prepare for short trades only, or stay out. In the order book, look for more sell orders than buy orders.");
-      if (!ideas.length) lines.push("No coin passes all the checks right now. Wait.");
+      if (!ideas.length) lines.push("No coin passes the basic checks right now. Wait.");
+      else if (ideas.length < 3) lines.push(`Only ${ideas.length} coin${ideas.length === 1 ? "" : "s"} pass the basic checks, so fewer than three ideas.`);
       else {
         lines.push(`Ideas, sized by the calculator (${BUDGET_USDT} USDT margin at ${i.leverage}x ${i.mode}):`);
         ideas.forEach((d, n) => {
-          lines.push(`${n + 1}. ${d.name} (${d.side}): ${d.why.join("; ")}.`);
-          lines.push(`   Entry about ${px(i.coins.find((c) => c.name === d.name)!.price!)}. SL about ${rng(d.plan.sl)} (lose about ${usd(d.plan.loss)}). TP1 about ${rng(d.plan.tp1)}: then move the SL to break-even, about ${px(d.plan.breakEven)}. TP about ${rng(d.plan.tp)} (gain about ${usd(d.plan.gain)}). About ${px(d.plan.coins)} coins.`);
+          const tierText = d.tier === 1 ? "strong match" : d.tier === 2 ? "weaker match" : "weakest match";
+          lines.push(`${n + 1}. ${d.name} (${d.side}, ${tierText}): ${d.why.join("; ")}.`);
+          lines.push(`   Entry about ${px(i.coins.find((c) => c.name === d.name)!.price!)}. SL about ${rng(d.plan.sl)} (${d.plan.slBasis === "wick" ? "just beyond the 1H wick, " : d.plan.slBasis === "wick-capped" ? "beyond the 1H wick, capped at 2.5x the average range, " : ""}lose about ${usd(d.plan.loss)}). TP1 about ${rng(d.plan.tp1)}${d.plan.tp1Basis === "wick" ? " (at the last candle's wick tip)" : ""}: then move the SL to break-even, about ${px(d.plan.breakEven)}. TP about ${rng(d.plan.tp)} (gain about ${usd(d.plan.gain)}). About ${px(d.plan.coins)} coins.`);
           if (d.warn.length) lines.push(`   Note: ${d.warn.join("; ")}.`);
         });
       }
       if (skipped.length) lines.push(`Skipped: ${skipped.slice(0, 4).join("; ")}.`);
     }
-    lines.push("Stick to the calculated levels only (SL 1.5x the coin's average hourly range, TP1 at the same distance, TP at twice it). Do not chase a coin that already moved past its entry. No rushing. This is a rule-based note, not a prediction or advice.");
+    lines.push("Stick to the calculated levels only (SL beyond the last 1H wick or 1.5x the coin's average hourly range, whichever is farther; TP1 at the wick tip or the same distance as the SL; TP at twice the SL distance). Do not chase a coin that already moved past its entry. No rushing. This is a rule-based note, not a prediction or advice.");
   }
   return { lean, score, reasons, ideas, skipped, text: lines.join("\n") };
-}
-
-export const GROK_FILES = [
-  "features/bitget/BitgetTickersView.tsx", "features/bitget/BitgetCardSignal.tsx", "features/bitget/BitgetSizePanel.tsx", "features/bitget/BitgetFlowPanel.tsx",
-  "features/bitget/BitgetBookPanel.tsx", "features/bitget/BitgetCatalystPanel.tsx", "features/bitget/BitgetMoversPanel.tsx", "features/bitget/BitgetSummaryPanel.tsx",
-  "lib/bitgetSignals.ts", "lib/positionSize.ts", "lib/runSummary.ts", "lib/catalystPrompt.ts",
-  "pages/api/bitget-tickers.ts", "pages/api/bitget-signals.ts", "pages/api/bitget-mood.ts", "pages/api/bitget-flow.ts", "pages/api/bitget-book.ts", "pages/api/bitget-news.ts",
-];
-
-/** Prompt to paste into an LLM (for example Grok) together with the project files and this run's data. */
-export function buildGrokPrompt(runNote: string, dateText: string) {
-  return `You are a neutral trading-desk note writer for a personal crypto dashboard. Today is ${dateText} (Manila).
-
-## What the app does
-- It reads Bitget public market data (no API keys, USDT pairs, about 31 coins) and keeps everything in the browser's localStorage.
-- Per coin it calculates RSI 14 (Wilder), MACD 12/26/9, and volume versus its 20-candle average on completed candles only. It labels each of 15m, 1H and 4H as LONG, SHORT, MONITOR LONG, MONITOR SHORT (near but not confirmed) or WAIT. LONG or SHORT needs a score of at least 6, volume at least average, RSI not overbought (long) or oversold (short), MACD agreeing, and 4H and 1D not both opposing.
-- The "market" label (Bullish, Mixed or Bearish) comes from how many coins are bullish or bearish on 15m, 1H, 4H and 1D, the 24h breadth, and BTC. BTC whale flow comes from Bitget fund-flow data. Buyers vs sellers is estimated from where each 15m candle closed in its range. The order book shows resting bids vs asks (Bitget returns only a thin range around the price). Recent trades are the real buy or sell side of the last 100 fills.
-- The calculator uses a fixed ${BUDGET_USDT} USDT margin per trade. SL is 1.5 times the coin's average hourly range, TP1 is at the same distance as the SL (then the SL moves to break-even or a small profit), and TP is at twice the SL distance. Levels are shown as rough ranges.
-
-## Goal
-After the "Run all" button finishes, write a short plain-language note for me, like this: "The market is leaning bullish, BTC is up 1% in the last 15 minutes. Prepare for long trades only. Check the order book and look for more buy orders. Here are the coins I suggest, with entry, SL and TP. Stick to the price calculation we set. No rushing."
-
-## Rules
-- Use only the data below and the attached files. Do not invent prices, news, levels or indicators.
-- Use the entry, SL, TP1 and TP the app calculated. Do not make up your own levels.
-- Bullish lean means long only. Bearish lean means short only or stay out. Mixed means wait.
-- Mention BTC's 15-minute move, the order book check, then the ideas. Keep it under 150 words.
-- Do not promise results. Say it is not financial advice.
-
-## Files I am attaching
-${GROK_FILES.map((f) => `- ${f}`).join("\n")}
-
-## Data from this run
-${runNote}`;
 }
