@@ -465,21 +465,18 @@ export default function BitgetTickersView() {
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-start justify-between gap-3">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div>
           <h1 className="text-2xl font-bold text-gray-900">Bitget prices</h1>
           <p className="mt-1 text-sm text-gray-500">Quick USD last prices from Bitget for your monitored list. Browser-only history, no DB writes.</p>
         </div>
-        <div className="flex flex-col items-end gap-1">
-          <button type="button" disabled={!!stage || loading} onClick={() => void runAll()} className="rounded-md border border-indigo-500 bg-indigo-600 px-3 py-2 text-xs font-bold text-white disabled:opacity-60">
+        <div className="flex w-full flex-col gap-1 sm:w-auto sm:items-end">
+          <button type="button" disabled={!!stage || loading} onClick={() => void runAll()} className="w-full rounded-md border border-indigo-500 bg-indigo-600 px-4 py-3 text-sm font-bold text-white disabled:opacity-60 sm:w-auto sm:px-3 sm:py-2 sm:text-xs">
             {stage ? `Step ${stageIndex + 1} of ${STAGES.length}: ${STAGES[stageIndex][1]}…` : "▶ Run all"}
           </button>
-          {!stage && <span className="max-w-[16rem] text-right text-[10px] text-slate-500">Runs every fetch below, one after another (about 5 minutes), then writes the summary note. The size calculator is not included.</span>}
+          {!stage && <span className="text-[11px] text-slate-500 sm:max-w-[16rem] sm:text-right sm:text-[10px]">Runs every fetch below, one after another (about 5 minutes), then writes the summary note. The size calculator is not included.</span>}
         </div>
       </div>
-      <p className="rounded-md border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">
-        Signals are based on completed candles, not the live price. The 15m, 1H and 4H labels can change only when their own or a related candle closes. Filters and 2x counts follow the 1H label.
-      </p>
       {!loading && rows.length > 0 && (failed.length > 0 || missing.length > 0) && (
         <div role="alert" className="rounded-md border border-rose-300 bg-rose-50 p-3 text-xs text-rose-900">
           <p className="font-bold">Scan incomplete: {failed.length + missing.length} of {rows.length} coins have no signal</p>
@@ -489,11 +486,6 @@ export default function BitgetTickersView() {
       )}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 max-w-2xl">
-          <p className="text-sm text-slate-600">
-            Live <span className="font-semibold">Bitget SPOT USDT</span> last prices for your tracked
-            coins. Stored only in <span className="font-semibold">this browser</span> (localStorage) —
-            not the database. Compare to the previous check for since-last-scan %, or use Bitget 24h %.
-          </p>
           {fetchedAt && (
             <p className="mt-1 text-[11px] text-slate-500">
               Last fetch:{" "}
@@ -514,7 +506,7 @@ export default function BitgetTickersView() {
 
       <BitgetSummaryPanel rows={rows} signals={signals} mood={{ label: mood.label, frames: mood.frames }} whale={whale ? { m15: whale.cur.m15, h1: whale.cur.h1 } : null} autoRun={stage === "summary"} onAutoDone={() => setStage(null)} />
 
-      <BitgetSizePanel coins={rows.filter((r) => r.available).map((r) => ({ name: r.name, price: r.lastPrice, atr: signals[r.symbol]?.timeframes?.["1H"]?.atr ?? null }))} />
+      <BitgetSizePanel coins={rows.filter((r) => r.available).map((r) => ({ name: r.name, price: r.lastPrice, atr: signals[r.symbol]?.timeframes?.["1H"]?.atr ?? null, candle: signals[r.symbol]?.timeframes?.["1H"]?.high != null ? { high: signals[r.symbol].timeframes!["1H"]!.high, low: signals[r.symbol].timeframes!["1H"]!.low } : null }))} />
 
       <section className="rounded-xl border border-slate-300 bg-white p-3 text-slate-800">
         <button type="button" aria-expanded={fetchOpen} onClick={() => setFetchOpen(!fetchOpen)} className="w-full rounded-md border border-indigo-500 bg-indigo-600 px-3 py-2 text-xs font-bold text-white sm:w-auto">

@@ -10,7 +10,7 @@ const priceR = (r: Range) => (r.lo === r.hi ? px(r.lo) : `${px(r.lo)} to ${px(r.
 const usdtR = (r: Range) => (r.lo === r.hi ? `${r.lo.toFixed(2)} USDT` : `${r.lo.toFixed(1)} to ${r.hi.toFixed(1)} USDT`);
 const pctR = (r: Range) => (Math.round(r.lo) === Math.round(r.hi) ? `${Math.round(r.lo)}%` : `${Math.round(r.lo)} to ${Math.round(r.hi)}%`);
 
-export default function BitgetSizePanel({ coins }: { coins: { name: string; price: number | null; atr: number | null }[] }) {
+export default function BitgetSizePanel({ coins }: { coins: { name: string; price: number | null; atr: number | null; candle: { high: number; low: number } | null }[] }) {
   const [open, setOpen] = useState(false);
   const [s, setS] = useState<Saved>(DEFAULT);
   const [loaded, setLoaded] = useState(false);
@@ -42,7 +42,7 @@ export default function BitgetSizePanel({ coins }: { coins: { name: string; pric
   const set = (patch: Partial<Saved>) => { setS({ ...s, ...patch }); setShown(false); };
   const leverage = s.lev === "custom" ? Number(s.custom) : Number(s.lev);
   const picked = coins.find((c) => c.name === coin);
-  const r = planTrade({ budgetUsdt: BUDGET_USDT, leverage, entry: Number(entry), dir: s.dir, atr: picked?.atr, sl: num(sl), tp: num(tp), mode: s.mode });
+  const r = planTrade({ budgetUsdt: BUDGET_USDT, leverage, entry: Number(entry), dir: s.dir, atr: picked?.atr, candle: picked?.candle, sl: num(sl), tp: num(tp), mode: s.mode });
 
   const field = (label: string, el: React.ReactNode) => (
     <label className="grid grid-cols-2 items-center gap-3"><span className="text-right font-bold">{label}</span><span>{el}</span></label>
@@ -85,7 +85,7 @@ export default function BitgetSizePanel({ coins }: { coins: { name: string; pric
                 <p className="mt-1"><b className="text-emerald-700">4. Plan TP:</b> about {priceR(r.tp)}</p>
                 <p className="pl-3">If it hits, you gain about <b className="text-emerald-700">{usdtR(r.gain)}</b>.</p>
               </div>
-              <p className="text-slate-600">{r.basis === "atr" ? `Levels come from this coin's average hourly range (about ${r.atrPct?.toFixed(2)}% of price): SL at 1.5 times that, TP1 at the same distance as the SL, and TP at twice it. They are shown as rough ranges, not exact prices.` : "Levels use your own SL (and TP if you entered one)."}</p>
+              <p className="text-slate-600">{r.basis === "atr" ? `Levels come from this coin's average hourly range (about ${r.atrPct?.toFixed(2)}% of price) and the wick of its last 1H candle. ${r.slBasis === "wick" ? "The SL sits just beyond that wick." : r.slBasis === "wick-capped" ? "The SL sits beyond the wick but is capped at 2.5 times the average range." : "The SL is 1.5 times the average range."} ${r.tp1Basis === "wick" ? "TP1 is the wick tip of that candle." : "TP1 is the same distance as the SL."} TP is twice the SL distance. They are rough ranges, not exact prices.` : "Levels use your own SL (and TP if you entered one)."}</p>
               {r.liq != null && <p>Estimated liquidation: {px(r.liq)} USDT{r.mode === "cross" ? " (if only this margin backed the trade)" : ""}</p>}
               {r.liqFirst && <p role="alert" className="font-bold text-rose-700">{r.mode === "isolated" ? "Liquidation can come before this SL. Lower the leverage or use a closer SL." : "This SL is beyond the trade's own liquidation level. In cross, your other balance would be used to keep it open."}</p>}
               {r.mode === "cross" && <p className="text-slate-600">Cross uses your whole account balance as margin, so a losing trade can cost more than the {r.marginUsdt} USDT you planned.</p>}

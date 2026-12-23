@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { buildGrokPrompt, buildSummary, GROK_FILES, type CoinSnap } from "@/lib/runSummary";
+import { buildSummary, type CoinSnap } from "@/lib/runSummary";
 import { labelOf, type SignalResult } from "./BitgetCardSignal";
 import { computeFlags } from "./BitgetCatalystPanel";
 
@@ -25,7 +25,6 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, autoRun
 }) {
   const [open, setOpen] = useState(false);
   const [notes, setNotes] = useState<Note[]>([]);
-  const [copied, setCopied] = useState("");
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -46,6 +45,8 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, autoRun
         name: r.name, price: r.lastPrice,
         labels: { m15: labelOf(sg?.m15), h1: labelOf(sg), h4: labelOf(sg?.h4) },
         rsi1h: sg?.timeframes?.["1H"]?.rsi ?? null, atr1h: sg?.timeframes?.["1H"]?.atr ?? null,
+        candle: sg?.timeframes?.["1H"]?.high != null ? { high: sg.timeframes["1H"]!.high, low: sg.timeframes["1H"]!.low } : null,
+        dir15: sg?.timeframes?.["15m"]?.direction ?? null, dir1h: sg?.timeframes?.["1H"]?.direction ?? null, hourPct: sg?.timeframes?.["15m"]?.chg4 ?? null,
         book: b ? { bidsPct: b.buyPct, fillsBuyPct: b.fills?.buyPct ?? null } : null,
         flaggedConfirmed: flags.some((f) => f.pair === r.symbol && f.confirmed),
       };
@@ -82,16 +83,7 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, autoRun
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoRun]);
 
-  const copy = async (text: string, what: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(`${what} copied.`);
-    } catch {
-      setCopied("Could not copy. Select the text and copy it.");
-    }
-  };
   const latest = notes[0];
-  const dateText = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Manila" });
 
   return (
     <section className="rounded-xl border border-slate-300 bg-white p-3 text-xs text-slate-800">
@@ -110,15 +102,6 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, autoRun
             <div className="rounded-lg border border-slate-200 p-2">
               <p className="mb-1 font-bold">{new Date(latest.at).toLocaleString()}</p>
               <p className="whitespace-pre-wrap text-[13px] leading-snug">{latest.text}</p>
-              <div className="mt-2 flex flex-wrap items-center gap-2">
-                <button type="button" onClick={() => void copy(latest.text, "Note")} className="rounded-md border border-slate-400 px-3 py-1 font-bold">Copy note</button>
-                <button type="button" onClick={() => void copy(buildGrokPrompt(latest.text, dateText), "Prompt")} className="rounded-md border border-indigo-500 px-3 py-1 font-bold text-indigo-700">Copy prompt for Grok</button>
-                {copied && <span className="font-bold text-indigo-700">{copied}</span>}
-              </div>
-              <details className="mt-1">
-                <summary className="cursor-pointer text-slate-500">Files to attach when you paste the Grok prompt</summary>
-                <ul className="mt-1 list-disc pl-5 text-[11px]">{GROK_FILES.map((f) => <li key={f}>{f}</li>)}</ul>
-              </details>
             </div>
           )}
           {notes.length > 1 && (
@@ -136,6 +119,10 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, autoRun
               ))}
             </div>
           )}
+          <div className="rounded-md border border-amber-200 bg-amber-50 p-2 text-[11px] leading-snug text-amber-900">
+            <p><b>How to read this page.</b> Signals are based on completed candles, not the live price. The 15m, 1H and 4H labels can change only when their own or a related candle closes. Filters and 2x counts follow the 1H label.</p>
+            <p className="mt-1">Prices are live Bitget SPOT USDT last prices for your tracked coins. They are stored only in this browser (localStorage), not the database. Compare to the previous check for since-last-scan %, or use Bitget 24h %.</p>
+          </div>
           <p className="text-[11px] text-slate-500">The note is written by fixed rules from your own data (market label, BTC moves, 15m breadth, BTC whale flow, coin labels, order book and calculator levels). It is not a prediction, and the thresholds are my own picks. The last {MAX_NOTES} notes are kept in this browser.</p>
         </div>
       )}
