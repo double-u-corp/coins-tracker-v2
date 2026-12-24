@@ -10,6 +10,8 @@ import CardSignal, { labelOf, withStreak, type SignalResult } from "./BitgetCard
 
 const STORAGE_KEY = "bitget-tickers-v1";
 const SIGNAL_KEY = "bitget-signals-v1";
+// Gold token: shown in the cards and in trade ideas, but not counted in the market direction
+const NO_BIAS = new Set(["XAUTUSDT"]);
 // Order the "Run all" button works through, one after another to stay inside Bitget's rate limits
 const STAGES = [["prices", "Prices and signals"], ["flow", "Buyers vs sellers"], ["movers", "15m movers"], ["book", "Order books"], ["news", "Bitget announcements"], ["summary", "Summary note"]] as const;
 const WHALE_KEY = "bitget-whale-v1";
@@ -103,6 +105,7 @@ export default function BitgetTickersView() {
   const [monitored, setMonitored] = useState<string[]>([]);
   const [whale, setWhale] = useState<Whale | null>(null);
   const [fetchOpen, setFetchOpen] = useState(true);
+  const [runStart, setRunStart] = useState<number | null>(null);
   const [stage, setStage] = useState<(typeof STAGES)[number][0] | null>(null);
   const [dirFilter, setDirFilter] = useState<{ tf: string; dir: string } | null>(null);
   const [sideFilter, setSideFilter] = useState("all");
@@ -244,6 +247,7 @@ export default function BitgetTickersView() {
   const advance = (from: (typeof STAGES)[number][0]) => setStage(STAGES[STAGES.findIndex(([k]) => k === from) + 1]?.[0] ?? null);
   const runAll = async () => {
     if (stage || loading) return;
+    setRunStart(Date.now());
     setStage("prices");
     await run();
     setStage("flow");
@@ -315,7 +319,7 @@ export default function BitgetTickersView() {
       list = list.filter((r) => r.symbol.toUpperCase() === coinFilter);
     }
     if (pctMode !== "since_check" && pctMode !== "24h") list = list.filter((r) => monitored.includes(`${r.symbol}:${pctMode}`));
-    if (dirFilter) list = list.filter((r) => signals[r.symbol]?.timeframes?.[dirFilter.tf as "1H"]?.direction === dirFilter.dir);
+    if (dirFilter) list = list.filter((r) => !NO_BIAS.has(r.bitgetSymbol) && signals[r.symbol]?.timeframes?.[dirFilter.tf as "1H"]?.direction === dirFilter.dir);
     if (sideFilter !== "all") list = list.filter((r) => matches(r.symbol, sideFilter));
     list = list.filter((r) => {
       const p = r.displayPct;
@@ -379,6 +383,7 @@ export default function BitgetTickersView() {
     const breadth = (tf: "15m" | "1H" | "4H" | "1D") => {
       let bull = 0, bear = 0, n = 0;
       for (const r of rows) {
+        if (NO_BIAS.has(r.bitgetSymbol)) continue;
         const d = signals[r.symbol]?.timeframes?.[tf]?.direction;
         if (!d) continue;
         n++;
@@ -392,7 +397,7 @@ export default function BitgetTickersView() {
       const label = summary.flow === "Bullish lean" ? "Bullish" : summary.flow === "Bearish lean" ? "Bearish" : "Mixed";
       return { label, lines: ["Price moves only. Scan signals for a full read."], frames: [] as { tf: string; bull: number; bear: number; mixed: number }[], btc: [] as string[] };
     }
-    const priced = rows.filter((r) => r.price24hPcnt != null);
+    const priced = rows.filter((r) => r.price24hPcnt != null && !NO_BIAS.has(r.bitgetSymbol));
     const b24 = priced.length ? priced.reduce((sum, r) => sum + Math.sign(r.price24hPcnt as number), 0) / priced.length : 0;
     const btc = rows.find((r) => r.symbol === "BTCPHP");
     const btcDir = (tf: "4H" | "1D") => signals[btc?.symbol ?? ""]?.timeframes?.[tf]?.direction ?? "n/a";
@@ -504,7 +509,7 @@ export default function BitgetTickersView() {
 
       <BitgetCatalystPanel rows={rows} signals={signals} autoRun={stage === "news"} onAutoDone={() => advance("news")} />
 
-      <BitgetSummaryPanel rows={rows} signals={signals} mood={{ label: mood.label, frames: mood.frames }} whale={whale ? { m15: whale.cur.m15, h1: whale.cur.h1 } : null} autoRun={stage === "summary"} onAutoDone={() => setStage(null)} />
+      <BitgetSummaryPanel rows={rows} signals={signals} mood={{ label: mood.label, frames: mood.frames }} whale={whale ? { m15: whale.cur.m15, h1: whale.cur.h1, at: whale.cur.at } : null} pricesAt={fetchedAt ? Date.parse(fetchedAt) : null} since={stage ? runStart ?? undefined : undefined} autoRun={stage === "summary"} onAutoDone={() => setStage(null)} />
 
       <BitgetSizePanel coins={rows.filter((r) => r.available).map((r) => ({ name: r.name, price: r.lastPrice, atr: signals[r.symbol]?.timeframes?.["1H"]?.atr ?? null, candle: signals[r.symbol]?.timeframes?.["1H"]?.high != null ? { high: signals[r.symbol].timeframes!["1H"]!.high, low: signals[r.symbol].timeframes!["1H"]!.low } : null }))} />
 
@@ -554,7 +559,7 @@ export default function BitgetTickersView() {
           <span className={`self-center text-sm font-extrabold uppercase ${mood.label === "Bullish" ? "text-emerald-700" : mood.label === "Bearish" ? "text-rose-700" : "text-slate-700"}`}>Market: {mood.label}</span>
         </div>
         <ul className="mt-1 space-y-0.5 text-[12px] font-medium opacity-90">
-          <li>{summary.available}/{summary.total} pairs found on Bitget</li>
+          <li>{summary.available}/{summary.total} pairs found on Bitget. XAUT, a gold token, is left out of the market lines below but still shown in the cards and trade ideas.</li>
           {mood.lines.map((line) => (
             <li key={line}>{line}</li>
           ))}

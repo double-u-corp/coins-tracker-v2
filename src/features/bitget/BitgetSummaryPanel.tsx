@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
-import { buildSummary, type CoinSnap } from "@/lib/runSummary";
+import { buildSummary, type CoinSnap, type Source } from "@/lib/runSummary";
 import { labelOf, type SignalResult } from "./BitgetCardSignal";
 import { computeFlags } from "./BitgetCatalystPanel";
 
 const KEY = "bitget-summary-v1";
 const MAX_NOTES = 10;
+const FRESH_MS = 15 * 60_000; // without a Run all in progress, data older than this is not trusted
 type RowLike = { name: string; symbol: string; bitgetSymbol: string; lastPrice: number | null; price24hPcnt: number | null; available: boolean };
 type Note = { id: number; at: number; lean: string; text: string };
 type Frame = { tf: string; bull: number; bear: number; mixed: number };
@@ -42,10 +43,12 @@ function read<T>(key: string): T | null {
   }
 }
 
-export default function BitgetSummaryPanel({ rows, signals, mood, whale, autoRun, onAutoDone }: {
+export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesAt, since, autoRun, onAutoDone }: {
   rows: RowLike[]; signals: Record<string, SignalResult>;
   mood: { label: string; frames: Frame[] };
-  whale: { m15: number | null; h1: number | null } | null;
+  whale: { m15: number | null; h1: number | null; at: number } | null;
+  pricesAt: number | null; // when prices were last fetched
+  since?: number; // set while Run all is working: only data loaded after this moment counts as fresh
   autoRun?: boolean; onAutoDone?: () => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -59,7 +62,20 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, autoRun
 
   const make = () => {
     setError("");
-    const book = new Map((read<{ rows?: { name: string; buyPct: number; fills: { buyPct: number } | null }[] }>("bitget-book-v1")?.rows ?? []).map((b) => [b.name, b]));
+    const cutoff = since ?? Date.now() - FRESH_MS; // data loaded before this is treated as old
+    const savedBook = read<{ at?: number; rows?: { name: string; buyPct: number; at?: number; fills: { buyPct: number } | null }[] }>("bitget-book-v1");
+    const bookAt = savedBook?.at ?? null;
+    const bookFresh = bookAt != null && bookAt >= cutoff;
+    // Each coin can also have been updated on its own, so check its own time too
+    const book = new Map((savedBook?.rows ?? []).filter((b) => (b.at ?? bookAt ?? 0) >= cutoff).map((b) => [b.name, b]));
+    const signalsAt = Math.max(0, ...Object.values(signals).map((x) => (x.updatedAt ? Date.parse(x.updatedAt) : 0))) || null;
+    const whaleFresh = whale != null && whale.at >= cutoff - 150_000; // the server caches the whale reading for up to 2 minutes
+    const sources: Source[] = [
+      { name: "Prices", at: pricesAt, fresh: pricesAt != null && pricesAt >= cutoff, used: true },
+      { name: "Signals", at: signalsAt, fresh: signalsAt != null && signalsAt >= cutoff, used: true },
+      { name: "Order books and recent trades", at: bookAt, fresh: bookFresh, used: bookFresh || book.size > 0 },
+      { name: "BTC whale flow", at: whale?.at ?? null, fresh: whaleFresh, used: whaleFresh },
+    ];
     const size = read<{ lev?: string; custom?: string; mode?: string }>("bitget-size-v1");
     const leverage = size?.lev === "custom" ? Number(size.custom) || 20 : Number(size?.lev) || 20;
     const flags = computeFlags(rows, signals);
@@ -85,7 +101,7 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, autoRun
       moodLabel: mood.label,
       btc: a15 ? { m15Pct: a15.open ? (a15.close / a15.open - 1) * 100 : null, hourPct: a15.chg4 ?? null, dir15: a15.direction, dir1h: t?.["1H"]?.direction ?? null } : null,
       breadth15: f15 ? { bull: f15.bull, bear: f15.bear, n: f15.bull + f15.bear + f15.mixed } : null,
-      whale, coins, leverage, mode: size?.mode === "cross" ? "cross" : "isolated",
+      whale: whaleFresh && whale ? { m15: whale.m15, h1: whale.h1 } : null, sources, staleLimit: since ? "this run" : "15 minutes", coins, leverage, mode: size?.mode === "cross" ? "cross" : "isolated",
     });
     const next = [{ id: Date.now(), at: Date.now(), lean: s.lean, text: s.text }, ...notes].slice(0, MAX_NOTES);
     save(next);

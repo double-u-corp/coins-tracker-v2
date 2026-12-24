@@ -17,7 +17,10 @@ export type SummaryInput = {
   breadth15: { bull: number; bear: number; n: number } | null;
   whale: { m15: number | null; h1: number | null } | null;
   coins: CoinSnap[]; leverage: number; mode: "isolated" | "cross"; now?: number;
+  sources?: Source[]; // when each kind of data was loaded, and whether it was fresh enough to use
+  staleLimit?: string; // how old counts as old, in words: "this run" or "15 minutes"
 };
+export type Source = { name: string; at: number | null; fresh: boolean; used: boolean };
 type Plan = Extract<PlanResult, { ok: true }>;
 export type Idea = { name: string; side: "LONG" | "SHORT"; tier: 1 | 2 | 3; why: string[]; warn: string[]; plan: Plan };
 export type HammerIdea = {
@@ -90,29 +93,22 @@ function hammerWatch(i: SummaryInput, now: number): HammerIdea[] {
 /** A rule-based markdown note from one finished run: the market lean, coins that fit it, and 1H wick rejections. */
 export function buildSummary(i: SummaryInput): Summary {
   const now = i.now ?? Date.now();
-  let score = 0;
-  const reasons: string[] = [];
-  const add = (v: number, why: string) => { score += v; reasons.push(why); };
-
-  if (i.moodLabel === "Bullish") add(1, "the market label is Bullish");
-  else if (i.moodLabel === "Bearish") add(-1, "the market label is Bearish");
-  if (i.btc?.hourPct != null) {
-    if (i.btc.hourPct >= 0.3) add(1, `BTC is up ${Math.abs(i.btc.hourPct).toFixed(2)}% over the last hour`);
-    else if (i.btc.hourPct <= -0.3) add(-1, `BTC is down ${Math.abs(i.btc.hourPct).toFixed(2)}% over the last hour`);
-  }
-  if (i.btc?.dir15 === "Bullish" && i.btc.dir1h === "Bullish") add(1, "BTC is bullish on 15m and 1H");
-  else if (i.btc?.dir15 === "Bearish" && i.btc.dir1h === "Bearish") add(-1, "BTC is bearish on 15m and 1H");
-  if (i.breadth15 && i.breadth15.n > 0) {
-    const b = (i.breadth15.bull - i.breadth15.bear) / i.breadth15.n;
-    if (b > 0.2) add(1, `15m breadth is bullish (${i.breadth15.bull} bullish vs ${i.breadth15.bear} bearish)`);
-    else if (b < -0.2) add(-1, `15m breadth is bearish (${i.breadth15.bull} bullish vs ${i.breadth15.bear} bearish)`);
-  }
+  // Five short-term checks, each worth +1, 0 or -1. The total decides the lean.
+  type Check = { name: string; detail: string; pts: number };
+  const checks: Check[] = [];
+  const label = i.moodLabel;
+  checks.push({ name: "Market label on the page", detail: label || "n/a", pts: label === "Bullish" ? 1 : label === "Bearish" ? -1 : 0 });
+  const hp = i.btc?.hourPct ?? null;
+  checks.push({ name: "BTC move over the last hour (needs 0.3% or more)", detail: hp == null ? "no data" : sign(hp), pts: hp == null ? 0 : hp >= 0.3 ? 1 : hp <= -0.3 ? -1 : 0 });
+  const d15 = i.btc?.dir15 ?? "n/a", d1h = i.btc?.dir1h ?? "n/a";
+  checks.push({ name: "BTC direction on 15m and 1H (both must agree)", detail: `15m ${d15}, 1H ${d1h}`, pts: d15 === "Bullish" && d1h === "Bullish" ? 1 : d15 === "Bearish" && d1h === "Bearish" ? -1 : 0 });
+  const br = i.breadth15 && i.breadth15.n > 0 ? (i.breadth15.bull - i.breadth15.bear) / i.breadth15.n : null;
+  checks.push({ name: "15m breadth (needs a gap of more than 20% of the coins)", detail: i.breadth15 ? `${i.breadth15.bull} bullish, ${i.breadth15.bear} bearish of ${i.breadth15.n}` : "no data", pts: br == null ? 0 : br > 0.2 ? 1 : br < -0.2 ? -1 : 0 });
   const wv = [i.whale?.m15, i.whale?.h1].filter((x): x is number => x != null);
-  if (wv.length) {
-    const w = wv.reduce((a, b) => a + b, 0) / wv.length;
-    if (w > 5) add(1, `BTC whales are net buying (${w.toFixed(1)}%)`);
-    else if (w < -5) add(-1, `BTC whales are net selling (${Math.abs(w).toFixed(1)}%)`);
-  }
+  const w = wv.length ? wv.reduce((a, b) => a + b, 0) / wv.length : null;
+  checks.push({ name: "BTC whale flow, 15m and 1H average (needs 5% or more)", detail: w == null ? "no data" : `net ${w >= 0 ? "buying" : "selling"} ${Math.abs(w).toFixed(1)}%`, pts: w == null ? 0 : w > 5 ? 1 : w < -5 ? -1 : 0 });
+  const score = checks.reduce((t, c) => t + c.pts, 0);
+  const reasons = checks.filter((c) => c.pts !== 0).map((c) => `${c.name}: ${c.detail}`);
   const lean = score >= 3 ? "bullish" : score <= -3 ? "bearish" : "mixed";
   const side = lean === "bullish" ? "LONG" : "SHORT";
 
@@ -149,7 +145,7 @@ export function buildSummary(i: SummaryInput): Summary {
           if (f >= 55) pts += 1;
           why.push(`recent trades ${c.book.fillsBuyPct.toFixed(0)}% buys`);
         }
-      } else warn.push("order book not fetched");
+      } else warn.push("no fresh order book data");
       if (c.flaggedConfirmed) warn.push("flagged for an abnormal move, check the catalyst panel first");
       const plan = planTrade({ budgetUsdt: BUDGET_USDT, leverage: i.leverage, entry: c.price, dir: side, atr: c.atr1h, candle: c.candle, mode: i.mode });
       if (!plan.ok) { skipped.push(`${c.name}: ${plan.error}`); continue; }
@@ -164,11 +160,16 @@ export function buildSummary(i: SummaryInput): Summary {
     md.push("## Not enough data yet", "Press **Run all** first, then make the note.");
   } else {
     md.push(`## Market: ${lean === "mixed" ? "no clear lean" : `leaning ${lean}`} (score ${score >= 0 ? "+" : ""}${score} of 5)`);
+    const old = (i.sources ?? []).filter((x) => !x.fresh);
+    if (old.length) md.push(`**Warning:** ${old.map((x) => x.name).join(", ")} ${old.length === 1 ? "is" : "are"} older than ${i.staleLimit ?? "this run"}, so ${old.some((x) => !x.used) ? "the old data was left out of the checks" : "treat the result with care"}. Press Run all for a fresh note.`);
     const btcBits: string[] = [];
     if (i.btc?.m15Pct != null) btcBits.push(`**${sign(i.btc.m15Pct)}** in the last 15 minutes`);
     if (i.btc?.hourPct != null) btcBits.push(`**${sign(i.btc.hourPct)}** over the last hour`);
     if (btcBits.length) md.push(`BTC ${btcBits.join(", ")}.`);
-    if (reasons.length) md.push(`**Why:** ${reasons.join("; ")}.`);
+    md.push("**Score breakdown** (+3 or more is bullish, -3 or less is bearish, anything between is no clear lean):");
+    md.push(...checks.map((c) => `- ${c.name}: **${c.detail}** → ${c.pts > 0 ? "+1" : c.pts < 0 ? "-1" : "0"}`));
+    if ((label === "Bullish" && lean !== "bullish") || (label === "Bearish" && lean !== "bearish") || (label === "Mixed" && lean !== "mixed"))
+      md.push(`**Why this can differ from the page:** the Market label on the page says ${label || "n/a"}. It is slower, because it leans on the 4H and 1D coin directions and the 24h breadth, and here it counts as just one of five checks. This note scores short-term checks and needs a total of +3 or -3.`);
     if (lean === "mixed") md.push("**Plan:** no clear lean, so no long-only or short-only plan. Wait for the next run.");
     else {
       md.push(lean === "bullish" ? "**Plan:** long trades only. In the order book, look for more buy orders than sell orders." : "**Plan:** short trades only, or stay out. In the order book, look for more sell orders than buy orders.");
@@ -186,7 +187,7 @@ export function buildSummary(i: SummaryInput): Summary {
     }
 
     md.push("## Hammer watch: 1H hammers and inverted hammers");
-    md.push("A **hammer** has a small body at the top and a long lower wick. An **inverted hammer** has a small body at the bottom and a long upper wick. After a fall, both can mark buyers taking over, so they point up. The same shapes after a rise are called the **hanging man** and the **shooting star**, and they point down. Wait for the next candle to confirm before entering.");
+    md.push("They are listed as soon as the candle closes, before any confirmation, and the app only checks the current price, not the close of the next candle. A **hammer** has a small body at the top and a long lower wick. An **inverted hammer** has a small body at the bottom and a long upper wick. After a fall, both can mark buyers taking over, so they point up. The same shapes after a rise are called the **hanging man** and the **shooting star**, and they point down. Do not enter before the next candle closes past the confirm level.");
     if (!hammers.length) md.push("No 1H candle has a hammer or inverted-hammer shape right now.");
     else {
       hammers.slice(0, 3).forEach((w, n) => {
@@ -196,11 +197,17 @@ export function buildSummary(i: SummaryInput): Summary {
         md.push(
           `- **Candle:** closed ${w.ageMin} min ago, open ${px(w.candle.open)} to close ${px(w.candle.close)}, high ${px(w.candle.high)}, low ${px(w.candle.low)}`,
           `- **Shape:** body ${w.bodyPct.toFixed(0)}% of the candle, ${w.shape} wick ${w.wickPct.toFixed(0)}% (${w.wickAtr.toFixed(1)}x a normal hour for this coin), other wick ${w.otherWickPct.toFixed(0)}%, ${trendText}`,
-          `- **Confirm:** the next candle closing ${w.side === "LONG" ? "above" : "below"} ${px(w.trigger)}. Price now ${px(w.price)}: ${w.triggered ? "already past it, so this may be late" : "not past it yet"}`,
+          `- **Status:** ${w.triggered ? "price is already past the confirm level, so it may be confirmed but late" : "WATCH only, not confirmed yet"}`,
+          `- **Confirm level:** the next candle closing ${w.side === "LONG" ? "above" : "below"} ${px(w.trigger)} (price now ${px(w.price)})`,
           ...planLines(w.plan, w.price, i.leverage, i.mode),
         );
       });
       if (hammers.length > 3) md.push(`**Also watching:** ${hammers.slice(3, 5).map((w) => `${w.name} (${w.pattern}, ${w.wickAtr.toFixed(1)}x)`).join(", ")}.`);
+    }
+    if (i.sources?.length) {
+      const t = (at: number | null) => (at == null ? "never" : new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }));
+      md.push("## Data used");
+      md.push(...i.sources.map((x) => `- ${x.name}: loaded ${t(x.at)}, ${x.fresh ? "**fresh**" : x.used ? "**old**, still used" : "**old, not used**"}`));
     }
     md.push("## Reminder", "Stick to the calculated levels only: SL beyond the last 1H wick or 1.5x the coin's average hourly range (whichever is farther), TP1 at the wick tip or the same distance as the SL, TP at twice the SL distance. Do not chase a coin that already moved past its entry. No rushing. This is a rule-based note, not a prediction or advice.");
   }
