@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
-import { buildSummary, type CoinSnap, type Source } from "@/lib/runSummary";
+import { useEffect, useRef, useState } from "react";
+import { buildSummary, type CoinSnap, type Source, type Tracked } from "@/lib/runSummary";
+import { simulateIdea, type Sim } from "@/lib/trackIdea";
 import { labelOf, type SignalResult } from "./BitgetCardSignal";
 import { computeFlags } from "./BitgetCatalystPanel";
 
@@ -7,7 +8,40 @@ const KEY = "bitget-summary-v1";
 const MAX_NOTES = 10;
 const FRESH_MS = 15 * 60_000; // without a Run all in progress, data older than this is not trusted
 type RowLike = { name: string; symbol: string; bitgetSymbol: string; lastPrice: number | null; price24hPcnt: number | null; available: boolean };
-type Note = { id: number; at: number; lean: string; text: string };
+type Result = Sim & { checkedAt: number; partial: boolean; interval: string };
+type TrackedIdea = Tracked & { result?: Result };
+type Note = { id: number; at: number; lean: string; text: string; ideas?: TrackedIdea[] };
+const STEP_MS: Record<string, number> = { "1m": 60_000, "5m": 300_000, "15m": 900_000 };
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const px = (n: number) => n.toLocaleString(undefined, { maximumSignificantDigits: 5 });
+const clock = (t: number) => new Date(t).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+const isFinal = (r?: Result) => !!r && r.status !== "OPEN" && !r.running;
+const groupOf = (t: TrackedIdea) => (t.kind === "hammer" ? `${t.group} (${t.confirmed ? "confirmed" : "watch"})` : t.group);
+
+/** One suggested trade and how it turned out. */
+function Outcome({ t }: { t: TrackedIdea }) {
+  const r = t.result;
+  const tone = !r || r.status === "OPEN" ? "bg-slate-200 text-slate-800" : r.status === "WIN" ? "bg-emerald-600 text-white" : r.status === "LOSE" ? "bg-rose-600 text-white" : "bg-amber-400 text-slate-900";
+  const detail = !r ? "not checked yet"
+    : r.status === "WIN" ? `TP reached at ${r.at ? clock(r.at) : "?"}`
+    : r.status === "LOSE" ? `SL reached at ${r.at ? clock(r.at) : "?"}`
+    : r.status === "BREAK EVEN" ? (r.running ? "TP1 reached, SL is now at break-even, still running (WIN if TP is reached)" : `TP1 reached, then price came back to break-even at ${r.at ? clock(r.at) : "?"}`)
+    : `no level reached yet, price now ${r.price == null ? "n/a" : px(r.price)}`;
+  return (
+    <div className="rounded border border-slate-200 p-2">
+      <p><b>{t.name}</b> {t.side} · {t.group}{t.confirmed == null ? "" : t.confirmed ? " · confirmed when noted" : " · not confirmed when noted"} <span className={`ml-1 rounded px-1.5 py-0.5 font-bold ${tone}`}>{r ? (r.running ? "BREAK EVEN (running)" : r.status) : "NOT CHECKED"}</span></p>
+      <p className="tabular-nums text-slate-600">Entry {px(t.entry)} · SL {px(t.sl)} · TP1 {px(t.tp1)} · TP {px(t.tp)}</p>
+      {r && (
+        <p>{detail} · {r.r >= 0 ? "+" : ""}{r.r.toFixed(1)}R
+          {r.ambiguous ? " · one candle touched two levels, so the worse outcome was counted" : ""}
+          {r.partial ? " · the first minutes after the entry are not covered by the data" : ""}
+          <span className="text-slate-500"> (checked {clock(r.checkedAt)} with {r.interval} candles)</span>
+        </p>
+      )}
+    </div>
+  );
+}
+
 type Frame = { tf: string; bull: number; bear: number; mixed: number };
 
 /** Bold text inside a line: **like this**. */
@@ -54,6 +88,10 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
   const [open, setOpen] = useState(false);
   const [notes, setNotes] = useState<Note[]>([]);
   const [error, setError] = useState("");
+  const [checking, setChecking] = useState("");
+  const [copied, setCopied] = useState("");
+  const notesRef = useRef<Note[]>([]);
+  notesRef.current = notes;
 
   useEffect(() => {
     const saved = read<Note[]>(KEY);
@@ -83,7 +121,7 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
       const sg = signals[r.symbol];
       const b = book.get(r.name);
       return {
-        name: r.name, price: r.lastPrice,
+        name: r.name, symbol: r.bitgetSymbol, price: r.lastPrice,
         labels: { m15: labelOf(sg?.m15), h1: labelOf(sg), h4: labelOf(sg?.h4) },
         rsi1h: sg?.timeframes?.["1H"]?.rsi ?? null, atr1h: sg?.timeframes?.["1H"]?.atr ?? null,
         candle: sg?.timeframes?.["1H"]?.high != null ? { open: sg.timeframes["1H"]!.open, high: sg.timeframes["1H"]!.high, low: sg.timeframes["1H"]!.low, close: sg.timeframes["1H"]!.close, ts: sg.timeframes["1H"]!.candleTs } : null,
@@ -101,9 +139,9 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
       moodLabel: mood.label,
       btc: a15 ? { m15Pct: a15.open ? (a15.close / a15.open - 1) * 100 : null, hourPct: a15.chg4 ?? null, dir15: a15.direction, dir1h: t?.["1H"]?.direction ?? null } : null,
       breadth15: f15 ? { bull: f15.bull, bear: f15.bear, n: f15.bull + f15.bear + f15.mixed } : null,
-      whale: whaleFresh && whale ? { m15: whale.m15, h1: whale.h1 } : null, sources, staleLimit: since ? "this run" : "15 minutes", coins, leverage, mode: size?.mode === "cross" ? "cross" : "isolated",
+      whale: whaleFresh && whale ? { m15: whale.m15, h1: whale.h1 } : null, sources, priceAt: pricesAt ?? undefined, staleLimit: since ? "this run" : "15 minutes", coins, leverage, mode: size?.mode === "cross" ? "cross" : "isolated",
     });
-    const next = [{ id: Date.now(), at: Date.now(), lean: s.lean, text: s.text }, ...notes].slice(0, MAX_NOTES);
+    const next = [{ id: Date.now(), at: Date.now(), lean: s.lean, text: s.text, ideas: s.tracked }, ...notes].slice(0, MAX_NOTES);
     save(next);
   };
 
@@ -125,7 +163,80 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoRun]);
 
+  /** Fetch candles since each unfinished idea was noted, then see which level was reached first. */
+  const checkResults = async () => {
+    if (checking) return;
+    setError("");
+    setCopied("");
+    const pending = notesRef.current.flatMap((n) => (n.ideas ?? []).filter((t) => !isFinal(t.result)));
+    if (!pending.length) return setCopied("Nothing to check: every idea already has a final result, or there are no ideas yet.");
+    const from = new Map<string, number>();
+    for (const t of pending) from.set(t.symbol, Math.min(from.get(t.symbol) ?? Infinity, t.at));
+    const done = new Map<string, Result>();
+    const failed: string[] = [];
+    let n = 0;
+    for (const [symbol, since0] of from) {
+      setChecking(`Checking ${++n} of ${from.size}`);
+      try {
+        const r = await fetch(`/api/bitget-track?symbol=${symbol}&since=${since0}`);
+        const j = await r.json();
+        if (!r.ok) throw new Error(j.error);
+        const bars = (j.bars as number[][]).map(([ts, high, low, close]) => ({ ts, high, low, close }));
+        for (const t of pending.filter((x) => x.symbol === symbol)) {
+          const own = bars.filter((b) => b.ts >= t.at);
+          done.set(t.id, { ...simulateIdea(t, own), checkedAt: Date.now(), partial: own.length === 0 || j.from > t.at + (STEP_MS[j.interval] ?? 0), interval: j.interval });
+        }
+      } catch (e) {
+        failed.push(`${symbol.replace("USDT", "")}: ${(e as Error).message}`);
+      }
+      await sleep(250);
+    }
+    save(notesRef.current.map((nt) => ({ ...nt, ideas: nt.ideas?.map((t) => (done.has(t.id) ? { ...t, result: done.get(t.id) } : t)) })));
+    setChecking("");
+    if (failed.length) setError(`Could not check: ${failed.join("; ")}`);
+  };
+
+  // Win, break-even and lose counts for each kind of idea, so you can see which rules work
+  const allIdeas = notes.flatMap((n) => n.ideas ?? []);
+  const stats = [...new Set(allIdeas.filter((t) => t.result).map(groupOf))].map((g) => {
+    const list = allIdeas.filter((t) => t.result && groupOf(t) === g);
+    const count = (f: (t: TrackedIdea) => boolean) => list.filter(f).length;
+    const closed = list.filter((t) => isFinal(t.result) || t.result?.running);
+    return {
+      g, win: count((t) => t.result!.status === "WIN"), be: count((t) => t.result!.status === "BREAK EVEN"), lose: count((t) => t.result!.status === "LOSE"), open: count((t) => t.result!.status === "OPEN"),
+      avgR: closed.length ? closed.reduce((a, t) => a + t.result!.r, 0) / closed.length : null,
+    };
+  });
+
+  const copyResults = async () => {
+    const rowsMd = allIdeas.map((t) => {
+      const r = t.result;
+      const out = !r ? "not checked" : r.running ? "BREAK EVEN (running)" : r.status;
+      return `| ${new Date(t.at).toLocaleString()} | ${t.name} | ${t.side} | ${groupOf(t)} | ${px(t.entry)} | ${px(t.sl)} | ${px(t.tp1)} | ${px(t.tp)} | ${out} | ${r ? r.r.toFixed(1) : ""} | ${r?.ambiguous ? "two levels in one candle" : ""}${r?.partial ? " partial data" : ""} |`;
+    });
+    const md = [
+      "## Bitget trade idea results",
+      ...stats.map((x) => `- ${x.g}: ${x.win} win, ${x.be} break even, ${x.lose} lose, ${x.open} open${x.avgR == null ? "" : `, average ${x.avgR >= 0 ? "+" : ""}${x.avgR.toFixed(2)}R`}`),
+      "",
+      "| Time | Coin | Side | Type | Entry | SL | TP1 | TP | Result | R | Notes |",
+      "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+      ...rowsMd,
+    ].join("\n");
+    try {
+      await navigator.clipboard.writeText(md);
+      setCopied("Results copied. Paste them to improve the rules.");
+    } catch {
+      setCopied("Could not copy.");
+    }
+  };
+
   const latest = notes[0];
+  const results = (n: Note) => (
+    <div className="mt-2 flex flex-col gap-1">
+      <p className="font-bold">Results of these ideas</p>
+      {n.ideas?.length ? n.ideas.map((t) => <Outcome key={t.id} t={t} />) : <p className="text-slate-500">This note has no tracked ideas (it was made before tracking, or no idea was suggested).</p>}
+    </div>
+  );
 
   return (
     <section className="rounded-xl border border-slate-300 bg-white p-3 text-xs text-slate-800">
@@ -138,12 +249,24 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
             <button type="button" onClick={make} className="rounded-md border border-slate-400 px-3 py-1 font-bold">Make note from the latest data</button>
             <span className="text-slate-500">Made automatically at the end of Run all.</span>
           </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" disabled={!!checking} onClick={() => void checkResults()} className="rounded-md border border-indigo-500 bg-indigo-600 px-3 py-1 font-bold text-white disabled:opacity-60">{checking || "↻ Fetch updated prices and check results"}</button>
+            {allIdeas.length > 0 && <button type="button" onClick={() => void copyResults()} className="rounded-md border border-slate-400 px-3 py-1 font-bold">Copy results to paste</button>}
+            {copied && <span className="font-bold text-indigo-700">{copied}</span>}
+          </div>
+          {stats.length > 0 && (
+            <div className="rounded-md border border-slate-200 p-2">
+              <p className="font-bold">Track record (all saved notes)</p>
+              {stats.map((x) => <p key={x.g} className="tabular-nums">{x.g}: <b className="text-emerald-700">{x.win} win</b>, <b className="text-amber-700">{x.be} break even</b>, <b className="text-rose-700">{x.lose} lose</b>, {x.open} open{x.avgR == null ? "" : `, average ${x.avgR >= 0 ? "+" : ""}${x.avgR.toFixed(2)}R`}</p>)}
+            </div>
+          )}
           {error && <p role="alert" className="text-rose-700">{error}</p>}
           {!latest && <p className="text-slate-500">No note yet. Press Run all, or make one from whatever is loaded now.</p>}
           {latest && (
             <div className="rounded-lg border border-slate-200 p-2">
               <p className="mb-1 font-bold">{new Date(latest.at).toLocaleString()}</p>
               <Markdown text={latest.text} />
+              {results(latest)}
             </div>
           )}
           {notes.length > 1 && (
@@ -156,6 +279,7 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
                 <details key={n.id} className="rounded border border-slate-200 p-2">
                   <summary className="cursor-pointer">{new Date(n.at).toLocaleString()} · leaning {n.lean}</summary>
                   <div className="mt-1"><Markdown text={n.text} /></div>
+                  {results(n)}
                   <button type="button" onClick={() => save(notes.filter((x) => x.id !== n.id))} className="mt-1 font-bold text-rose-700 underline">Delete</button>
                 </details>
               ))}
@@ -165,7 +289,7 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
             <p><b>How to read this page.</b> Signals are based on completed candles, not the live price. The 15m, 1H and 4H labels can change only when their own or a related candle closes. Filters and 2x counts follow the 1H label.</p>
             <p className="mt-1">Prices are live Bitget SPOT USDT last prices for your tracked coins. They are stored only in this browser (localStorage), not the database. Compare to the previous check for since-last-scan %, or use Bitget 24h %.</p>
           </div>
-          <p className="text-[11px] text-slate-500">The note is written by fixed rules from your own data (market label, BTC moves, 15m breadth, BTC whale flow, coin labels, order book and calculator levels). It is not a prediction, and the thresholds are my own picks. The last {MAX_NOTES} notes are kept in this browser.</p>
+          <p className="text-[11px] text-slate-500">The note is written by fixed rules from your own data (market label, BTC moves, 15m breadth, BTC whale flow, coin labels, order book and calculator levels). It is not a prediction, and the thresholds are my own picks. Results assume you enter at the noted price and that the SL moves to break-even once TP1 is reached; they ignore fees and slippage and use the middle of each range. The last {MAX_NOTES} notes are kept in this browser.</p>
         </div>
       )}
     </section>

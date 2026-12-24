@@ -2,7 +2,7 @@ import { BUDGET_USDT, planTrade, type PlanResult, type Range } from "./positionS
 
 export type Candle1H = { open: number; high: number; low: number; close: number; ts: number };
 export type CoinSnap = {
-  name: string; price: number | null;
+  name: string; symbol: string; price: number | null; // symbol is the Bitget pair, for example SOLUSDT
   labels: { m15: string; h1: string; h4: string }; // LONG | SHORT | MONITOR LONG | MONITOR SHORT | WAIT | ""
   rsi1h: number | null; atr1h: number | null;
   candle: Candle1H | null; // last completed 1H candle, for the wick
@@ -17,6 +17,7 @@ export type SummaryInput = {
   breadth15: { bull: number; bear: number; n: number } | null;
   whale: { m15: number | null; h1: number | null } | null;
   coins: CoinSnap[]; leverage: number; mode: "isolated" | "cross"; now?: number;
+  priceAt?: number; // when the prices were loaded: the entry prices in the note are from this moment
   sources?: Source[]; // when each kind of data was loaded, and whether it was fresh enough to use
   staleLimit?: string; // how old counts as old, in words: "this run" or "15 minutes"
 };
@@ -29,7 +30,13 @@ export type HammerIdea = {
   trend: "up" | "down" | "flat"; wickAtr: number; wickPct: number; bodyPct: number; otherWickPct: number;
   trigger: number; triggered: boolean; ageMin: number; candle: Candle1H; price: number; plan: Plan;
 };
-export type Summary = { lean: "bullish" | "bearish" | "mixed"; score: number; reasons: string[]; ideas: Idea[]; hammers: HammerIdea[]; skipped: string[]; text: string };
+/** Exact levels of one suggested trade (the middle of each range), kept so the idea can be checked against later prices. */
+export type Tracked = {
+  id: string; name: string; symbol: string; kind: "lean" | "hammer"; group: string; side: "LONG" | "SHORT";
+  entry: number; sl: number; tp1: number; tp: number; be: number; at: number;
+  confirmed: boolean | null; // hammer ideas only: was price already past the confirm level when the note was made
+};
+export type Summary = { lean: "bullish" | "bearish" | "mixed"; score: number; reasons: string[]; ideas: Idea[]; hammers: HammerIdea[]; tracked: Tracked[]; skipped: string[]; text: string };
 
 const sign = (n: number) => `${n >= 0 ? "+" : ""}${n.toFixed(2)}%`;
 const px = (n: number) => n.toLocaleString(undefined, { maximumSignificantDigits: 5 });
@@ -211,5 +218,18 @@ export function buildSummary(i: SummaryInput): Summary {
     }
     md.push("## Reminder", "Stick to the calculated levels only: SL beyond the last 1H wick or 1.5x the coin's average hourly range (whichever is farther), TP1 at the wick tip or the same distance as the SL, TP at twice the SL distance. Do not chase a coin that already moved past its entry. No rushing. This is a rule-based note, not a prediction or advice.");
   }
-  return { lean, score, reasons, ideas, hammers, skipped, text: md.join("\n") };
+  const mid = (r: Range) => (r.lo + r.hi) / 2;
+  const at = i.priceAt ?? now;
+  const find = (name: string) => i.coins.find((c) => c.name === name)!;
+  const tracked: Tracked[] = [
+    ...ideas.map((d): Tracked => ({
+      id: `${at}-${d.name}-lean`, name: d.name, symbol: find(d.name).symbol, kind: "lean", group: `lean, ${d.tier === 1 ? "strong" : d.tier === 2 ? "weaker" : "weakest"} match`, side: d.side,
+      entry: find(d.name).price!, sl: mid(d.plan.sl), tp1: mid(d.plan.tp1), tp: mid(d.plan.tp), be: d.plan.breakEven, at, confirmed: null,
+    })),
+    ...hammers.slice(0, 3).map((w): Tracked => ({
+      id: `${at}-${w.name}-hammer`, name: w.name, symbol: find(w.name).symbol, kind: "hammer", group: w.pattern, side: w.side,
+      entry: w.price, sl: mid(w.plan.sl), tp1: mid(w.plan.tp1), tp: mid(w.plan.tp), be: w.plan.breakEven, at, confirmed: w.triggered,
+    })),
+  ];
+  return { lean, score, reasons, ideas, hammers, tracked, skipped, text: md.join("\n") };
 }
