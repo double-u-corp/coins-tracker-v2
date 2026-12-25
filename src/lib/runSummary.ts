@@ -7,6 +7,7 @@ export type CoinSnap = {
   rsi1h: number | null; atr1h: number | null;
   candle: Candle1H | null; // last completed 1H candle, for the wick
   rise4h: number | null; // % change over the last 4 hourly candles
+  candle4h: Candle1H | null; atr4h: number | null; rise4h4: number | null; // the same for the 4H timeframe (rise over the last 4 candles of 4H)
   dir15: string | null; dir1h: string | null; hourPct: number | null; // 15m / 1H direction and the move over the last hour
   book: { bidsPct: number; fillsBuyPct: number | null } | null;
   flaggedConfirmed: boolean;
@@ -25,10 +26,10 @@ export type Source = { name: string; at: number | null; fresh: boolean; used: bo
 type Plan = Extract<PlanResult, { ok: true }>;
 export type Idea = { name: string; side: "LONG" | "SHORT"; tier: 1 | 2 | 3; why: string[]; warn: string[]; plan: Plan };
 export type HammerIdea = {
-  name: string; side: "LONG" | "SHORT"; shape: "lower" | "upper";
-  pattern: "hammer" | "inverted hammer" | "hanging man" | "shooting star" | "hammer shape" | "inverted-hammer shape";
-  trend: "up" | "down" | "flat"; wickAtr: number; wickPct: number; bodyPct: number; otherWickPct: number;
-  trigger: number; triggered: boolean; ageMin: number; candle: Candle1H; price: number; plan: Plan;
+  name: string; tf: "1H" | "4H"; side: "LONG" | "SHORT"; shape: "lower" | "upper";
+  pattern: "hammer" | "inverted hammer" | "hanging man" | "shooting star";
+  trend: "up" | "down"; wickAtr: number; wickPct: number; bodyPct: number; otherWickPct: number;
+  trigger: number; triggered: boolean; ageMin: number; openTs: number; closeTs: number; candle: Candle1H; price: number; plan: Plan;
 };
 /** Exact levels of one suggested trade (the middle of each range), kept so the idea can be checked against later prices. */
 export type Tracked = {
@@ -52,49 +53,56 @@ function planLines(p: Plan, entry: number, leverage: number, mode: string): stri
     `- **TP1:** ${rng(p.tp1)}${p.tp1Basis === "wick" ? " (the last candle's wick tip)" : ""}. When it is reached, move the SL to break-even, about ${px(p.breakEven)}`,
     `- **TP:** ${rng(p.tp)} (gain about ${usd(p.gain)})`,
     `- **Size:** about ${px(p.coins)} coins (${BUDGET_USDT} USDT margin at ${leverage}x ${mode})`,
+    ...(p.liqFirst ? ["- **Warning:** liquidation can come before this SL at this leverage. Use a lower leverage or a smaller SL."] : []),
   ];
 }
 
+const FRAMES = [["1H", 36e5], ["4H", 144e5]] as const;
+const clock = (t: number) => new Date(t).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+
 /**
- * 1H hammer and inverted-hammer candles: a small body at one end and a long wick on the other side.
- * Hammer: small body at the top, long lower wick. Inverted hammer: small body at the bottom, long upper wick.
- * After a fall they point up (hammer, inverted hammer). The same shapes after a rise point down (hanging man, shooting star).
+ * Hammer, inverted hammer, hanging man and shooting star on the last completed 1H and 4H candles.
+ * Hammer and hanging man: small body at the top, long lower wick. Inverted hammer and shooting star: small body at the bottom, long upper wick.
+ * The name depends on what came before: after a fall the shapes are the hammer and inverted hammer (point up, LONG);
+ * after a rise they are the hanging man and shooting star (point down, SHORT). With no clear trend before them they are not counted.
  */
-function hammerWatch(i: SummaryInput, now: number): HammerIdea[] {
-  const out: HammerIdea[] = [];
+function hammerWatch(i: SummaryInput, now: number): { found: HammerIdea[]; noTrend: string[] } {
+  const found: HammerIdea[] = [];
+  const noTrend: string[] = [];
   for (const c of i.coins) {
-    const k = c.candle;
-    if (!k || c.price == null || !(c.atr1h && c.atr1h > 0)) continue;
-    const range = k.high - k.low;
-    if (!(range > 0)) continue;
-    const body = Math.abs(k.close - k.open);
-    const upper = k.high - Math.max(k.open, k.close), lower = Math.min(k.open, k.close) - k.low;
-    if (body / range < 0.05 || body / range > 0.4) continue; // a visible but small body (a flat body would be a doji)
-    const shape = lower >= 2 * body && lower >= 0.55 * range && upper <= 0.2 * range ? "lower"
-      : upper >= 2 * body && upper >= 0.55 * range && lower <= 0.2 * range ? "upper" : null;
-    if (!shape) continue;
-    const wick = shape === "lower" ? lower : upper;
-    const wickAtr = wick / c.atr1h;
-    if (wickAtr < 0.6) continue; // and big next to a normal hour for this coin
-    const atrPct = (c.atr1h / k.close) * 100;
-    const trend = c.rise4h == null ? "flat" : c.rise4h >= atrPct ? "up" : c.rise4h <= -atrPct ? "down" : "flat";
-    const pattern = shape === "lower"
-      ? trend === "down" ? "hammer" : trend === "up" ? "hanging man" : "hammer shape"
-      : trend === "up" ? "shooting star" : trend === "down" ? "inverted hammer" : "inverted-hammer shape";
-    // After a fall both shapes point up, after a rise both point down; with no clear trend follow the rejection
-    const side = trend === "down" ? "LONG" : trend === "up" ? "SHORT" : shape === "lower" ? "LONG" : "SHORT";
-    const trigger = side === "LONG" ? k.high : k.low;
-    const plan = planTrade({ budgetUsdt: BUDGET_USDT, leverage: i.leverage, entry: c.price, dir: side, atr: c.atr1h, candle: k, mode: i.mode });
-    if (!plan.ok) continue;
-    out.push({
-      name: c.name, side, shape, pattern, trend, wickAtr, wickPct: (wick / range) * 100, bodyPct: (body / range) * 100,
-      otherWickPct: ((shape === "lower" ? upper : lower) / range) * 100, trigger,
-      triggered: side === "LONG" ? c.price > trigger : c.price < trigger,
-      ageMin: Math.max(0, Math.round((now - (k.ts + 36e5)) / 60_000)), candle: k, price: c.price, plan,
-    });
+    if (c.price == null) continue;
+    for (const [tf, ms] of FRAMES) {
+      const k = tf === "1H" ? c.candle : c.candle4h, atr = tf === "1H" ? c.atr1h : c.atr4h, rise = tf === "1H" ? c.rise4h : c.rise4h4;
+      if (!k || !(atr && atr > 0)) continue;
+      const range = k.high - k.low;
+      if (!(range > 0)) continue;
+      const body = Math.abs(k.close - k.open);
+      const upper = k.high - Math.max(k.open, k.close), lower = Math.min(k.open, k.close) - k.low;
+      if (body / range < 0.05 || body / range > 0.4) continue; // a visible but small body (a flat body would be a doji)
+      const shape = lower >= 2 * body && lower >= 0.55 * range && upper <= 0.2 * range ? "lower"
+        : upper >= 2 * body && upper >= 0.55 * range && lower <= 0.2 * range ? "upper" : null;
+      if (!shape) continue;
+      const wick = shape === "lower" ? lower : upper;
+      const wickAtr = wick / atr;
+      if (wickAtr < 0.6) continue; // and big next to a normal candle of this size for this coin
+      const atrPct = (atr / k.close) * 100;
+      const trend = rise == null ? "flat" : rise >= atrPct ? "up" : rise <= -atrPct ? "down" : "flat";
+      if (trend === "flat") { noTrend.push(`${c.name} ${tf} (long ${shape} wick)`); continue; }
+      const pattern = shape === "lower" ? (trend === "down" ? "hammer" : "hanging man") : trend === "up" ? "shooting star" : "inverted hammer";
+      const side = trend === "down" ? "LONG" : "SHORT"; // after a fall both point up, after a rise both point down
+      const trigger = side === "LONG" ? k.high : k.low;
+      const plan = planTrade({ budgetUsdt: BUDGET_USDT, leverage: i.leverage, entry: c.price, dir: side, atr, candle: k, mode: i.mode });
+      if (!plan.ok) continue;
+      found.push({
+        name: c.name, tf, side, shape, pattern, trend, wickAtr, wickPct: (wick / range) * 100, bodyPct: (body / range) * 100,
+        otherWickPct: ((shape === "lower" ? upper : lower) / range) * 100, trigger,
+        triggered: side === "LONG" ? c.price > trigger : c.price < trigger,
+        ageMin: Math.max(0, Math.round((now - (k.ts + ms)) / 60_000)), openTs: k.ts, closeTs: k.ts + ms, candle: k, price: c.price, plan,
+      });
+    }
   }
-  // Candles that follow a clear fall or rise come first; then the longest wick
-  return out.sort((a, b) => (b.wickAtr + (b.trend !== "flat" ? 0.5 : 0)) - (a.wickAtr + (a.trend !== "flat" ? 0.5 : 0)));
+  // Longest wick first, next to a normal candle of its own size
+  return { found: found.sort((a, b) => b.wickAtr - a.wickAtr), noTrend };
 }
 
 /** A rule-based markdown note from one finished run: the market lean, coins that fit it, and 1H wick rejections. */
@@ -119,7 +127,7 @@ export function buildSummary(i: SummaryInput): Summary {
   const lean = score >= 3 ? "bullish" : score <= -3 ? "bearish" : "mixed";
   const side = lean === "bullish" ? "LONG" : "SHORT";
 
-  const hammers = hammerWatch(i, now);
+  const { found: hammers, noTrend } = hammerWatch(i, now);
   const ideas: Idea[] = [];
   const skipped: string[] = [];
   if (lean !== "mixed") {
@@ -133,7 +141,7 @@ export function buildSummary(i: SummaryInput): Summary {
       if (opposed(c.labels.m15) || opposed(c.labels.h1)) continue;
       // A big rejection wick that points the other way just printed on this coin
       const rejected = hammers.find((w) => w.name === c.name && w.side !== side);
-      if (rejected) { skipped.push(`${c.name}: a ${rejected.pattern} just formed, which points the other way`); continue; }
+      if (rejected) { skipped.push(`${c.name}: a ${rejected.pattern} just formed on ${rejected.tf}, which points the other way`); continue; }
       if (c.rsi1h != null && ((side === "LONG" && c.rsi1h >= 70) || (side === "SHORT" && c.rsi1h <= 30))) { skipped.push(`${c.name}: 1H RSI ${c.rsi1h.toFixed(0)} is already stretched`); continue; }
       const momentum = c.hourPct == null ? 0 : side === "LONG" ? c.hourPct : -c.hourPct;
       const labelPts = rank(c.labels.m15) + rank(c.labels.h1);
@@ -193,24 +201,29 @@ export function buildSummary(i: SummaryInput): Summary {
       if (skipped.length) md.push(`**Skipped:** ${skipped.slice(0, 4).join("; ")}.`);
     }
 
-    md.push("## Hammer watch: 1H hammers and inverted hammers");
-    md.push("They are listed as soon as the candle closes, before any confirmation, and the app only checks the current price, not the close of the next candle. A **hammer** has a small body at the top and a long lower wick. An **inverted hammer** has a small body at the bottom and a long upper wick. After a fall, both can mark buyers taking over, so they point up. The same shapes after a rise are called the **hanging man** and the **shooting star**, and they point down. Do not enter before the next candle closes past the confirm level.");
-    if (!hammers.length) md.push("No 1H candle has a hammer or inverted-hammer shape right now.");
-    else {
-      hammers.slice(0, 3).forEach((w, n) => {
+    md.push("## Candle patterns: 1H and 4H");
+    md.push("The name depends on what came before the candle. After a fall, the **hammer** and the **inverted hammer** point up, so they are **LONG** ideas. After a rise, the **hanging man** and the **shooting star** point down, so they are **SHORT** ideas. A hammer and a hanging man have a small body at the top and a long lower wick. An inverted hammer and a shooting star have a small body at the bottom and a long upper wick. They are listed as soon as the candle closes, before any confirmation, and the app only checks the current price, not the close of the next candle. Do not enter before the next candle closes past the confirm level.");
+    const group = (title: string, list: HammerIdea[]) => {
+      md.push(`**${title}**`);
+      if (!list.length) { md.push("None right now."); return; }
+      list.slice(0, 3).forEach((w, n) => {
         const against = lean !== "mixed" && w.side !== side;
-        const trendText = w.trend === "down" ? "after a fall" : w.trend === "up" ? "after a rise" : "with no clear trend before it, so weaker";
-        md.push(`### ${n + 1}. ${w.name}: ${w.pattern}, ${w.side} idea${against ? " (against the market lean, riskier)" : ""}`);
+        md.push(`### ${n + 1}. ${w.name}: ${w.pattern} on ${w.tf}, ${w.side}${against ? " (against the market lean, riskier)" : ""}`);
         md.push(
-          `- **Candle:** closed ${w.ageMin} min ago, open ${px(w.candle.open)} to close ${px(w.candle.close)}, high ${px(w.candle.high)}, low ${px(w.candle.low)}`,
-          `- **Shape:** body ${w.bodyPct.toFixed(0)}% of the candle, ${w.shape} wick ${w.wickPct.toFixed(0)}% (${w.wickAtr.toFixed(1)}x a normal hour for this coin), other wick ${w.otherWickPct.toFixed(0)}%, ${trendText}`,
+          `- **Found on:** the ${w.tf} candle from ${clock(w.openTs)} to ${new Date(w.closeTs).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} (closed ${w.ageMin} min ago)`,
+          `- **Candle:** open ${px(w.candle.open)}, close ${px(w.candle.close)}, high ${px(w.candle.high)}, low ${px(w.candle.low)}`,
+          `- **Shape:** body ${w.bodyPct.toFixed(0)}% of the candle, ${w.shape} wick ${w.wickPct.toFixed(0)}% (${w.wickAtr.toFixed(1)}x a normal ${w.tf} candle for this coin), other wick ${w.otherWickPct.toFixed(0)}%, ${w.trend === "down" ? "after a fall" : "after a rise"}`,
           `- **Status:** ${w.triggered ? "price is already past the confirm level, so it may be confirmed but late" : "WATCH only, not confirmed yet"}`,
-          `- **Confirm level:** the next candle closing ${w.side === "LONG" ? "above" : "below"} ${px(w.trigger)} (price now ${px(w.price)})`,
+          `- **Confirm level:** the next ${w.tf} candle closing ${w.side === "LONG" ? "above" : "below"} ${px(w.trigger)} (price now ${px(w.price)})`,
           ...planLines(w.plan, w.price, i.leverage, i.mode),
         );
       });
-      if (hammers.length > 3) md.push(`**Also watching:** ${hammers.slice(3, 5).map((w) => `${w.name} (${w.pattern}, ${w.wickAtr.toFixed(1)}x)`).join(", ")}.`);
-    }
+      if (list.length > 3) md.push(`**Also watching:** ${list.slice(3, 5).map((w) => `${w.name} (${w.pattern} on ${w.tf}, ${w.wickAtr.toFixed(1)}x)`).join(", ")}.`);
+    };
+    const longs = hammers.filter((w) => w.side === "LONG"), shorts = hammers.filter((w) => w.side === "SHORT");
+    group("Long setups: hammer and inverted hammer (after a fall)", longs);
+    group("Short setups: shooting star and hanging man (after a rise)", shorts);
+    if (noTrend.length) md.push(`**Not counted, no clear trend before the candle:** ${noTrend.slice(0, 4).join(", ")}.`);
     if (i.sources?.length) {
       const t = (at: number | null) => (at == null ? "never" : new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }));
       md.push("## Data used");
@@ -226,8 +239,8 @@ export function buildSummary(i: SummaryInput): Summary {
       id: `${at}-${d.name}-lean`, name: d.name, symbol: find(d.name).symbol, kind: "lean", group: `lean, ${d.tier === 1 ? "strong" : d.tier === 2 ? "weaker" : "weakest"} match`, side: d.side,
       entry: find(d.name).price!, sl: mid(d.plan.sl), tp1: mid(d.plan.tp1), tp: mid(d.plan.tp), be: d.plan.breakEven, at, confirmed: null,
     })),
-    ...hammers.slice(0, 3).map((w): Tracked => ({
-      id: `${at}-${w.name}-hammer`, name: w.name, symbol: find(w.name).symbol, kind: "hammer", group: w.pattern, side: w.side,
+    ...[...hammers.filter((w) => w.side === "LONG").slice(0, 3), ...hammers.filter((w) => w.side === "SHORT").slice(0, 3)].map((w): Tracked => ({
+      id: `${at}-${w.name}-${w.tf}-hammer`, name: w.name, symbol: find(w.name).symbol, kind: "hammer", group: `${w.pattern} on ${w.tf}`, side: w.side,
       entry: w.price, sl: mid(w.plan.sl), tp1: mid(w.plan.tp1), tp: mid(w.plan.tp), be: w.plan.breakEven, at, confirmed: w.triggered,
     })),
   ];

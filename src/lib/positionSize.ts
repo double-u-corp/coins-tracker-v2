@@ -1,6 +1,6 @@
 export const BUDGET_USDT = 10; // fixed margin per trade
 const MMR = 0.005; // assumed maintenance margin rate, for the liquidation estimate only
-const FEE = 0.0012; // assumed round-trip fee as a fraction of price (about 0.06% each way)
+export const BREAK_EVEN_FEE = 0.0012; // assumed round-trip fee as a fraction of price (about 0.06% each way)
 const SL_ATR = 1.5; // suggested stop distance in average hourly ranges
 const SPREAD = 0.15; // suggested levels are shown as a range of plus or minus 15%
 const WICK_BUFFER = 0.1; // the SL sits this share of the candle range beyond the wick tip
@@ -81,7 +81,7 @@ export function planTrade(i: PlanInput): PlanResult {
     ok: true, side: i.dir, mode: i.mode, basis, slBasis, tp1Basis, atrPct: i.atr ? (i.atr / E) * 100 : null,
     coins, marginUsdt: B, notionalUsdt: B * L,
     sl, loss, lossPct: { lo: (loss.lo / B) * 100, hi: (loss.hi / B) * 100 },
-    tp1: band(tp1Dist, spread, 1), tp1Gain: money(tp1Dist, spread), breakEven: E * (1 + g * FEE), smallProfit: band(0.25 * risk, spread, 1),
+    tp1: band(tp1Dist, spread, 1), tp1Gain: money(tp1Dist, spread), breakEven: E * (1 + g * BREAK_EVEN_FEE), smallProfit: band(0.25 * risk, spread, 1),
     tp: band(reward, rewardSpread, 1), gain: money(reward, rewardSpread),
     liq, liqFirst: liq != null && (g > 0 ? sl.lo <= liq : sl.hi >= liq),
   };

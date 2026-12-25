@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { buildSummary, type CoinSnap, type Source, type Tracked } from "@/lib/runSummary";
-import { simulateIdea, type Sim } from "@/lib/trackIdea";
+import { BREAK_EVEN_FEE } from "@/lib/positionSize";
+import { checkLevels, simulateIdea, type Sim } from "@/lib/trackIdea";
 import { labelOf, type SignalResult } from "./BitgetCardSignal";
 import { computeFlags } from "./BitgetCatalystPanel";
 
@@ -9,8 +10,11 @@ const MAX_NOTES = 10;
 const FRESH_MS = 15 * 60_000; // without a Run all in progress, data older than this is not trusted
 type RowLike = { name: string; symbol: string; bitgetSymbol: string; lastPrice: number | null; price24hPcnt: number | null; available: boolean };
 type Result = Sim & { checkedAt: number; partial: boolean; interval: string };
-type TrackedIdea = Tracked & { result?: Result };
+type Orig = { entry: number; sl: number; tp1: number; tp: number; be: number; at: number };
+// taken: you really entered it. edited: you replaced the suggested levels with your own. orig: the suggested levels, kept so you can go back.
+type TrackedIdea = Tracked & { result?: Result; taken?: boolean; edited?: boolean; orig?: Orig };
 type Note = { id: number; at: number; lean: string; text: string; ideas?: TrackedIdea[] };
+type Frame = { tf: string; bull: number; bear: number; mixed: number };
 const STEP_MS: Record<string, number> = { "1m": 60_000, "5m": 300_000, "15m": 900_000 };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const px = (n: number) => n.toLocaleString(undefined, { maximumSignificantDigits: 5 });
@@ -18,19 +22,49 @@ const clock = (t: number) => new Date(t).toLocaleTimeString([], { hour: "numeric
 const isFinal = (r?: Result) => !!r && r.status !== "OPEN" && !r.running;
 const groupOf = (t: TrackedIdea) => (t.kind === "hammer" ? `${t.group} (${t.confirmed ? "confirmed" : "watch"})` : t.group);
 
-/** One suggested trade and how it turned out. */
-function Outcome({ t }: { t: TrackedIdea }) {
+const toInput = (ms: number) => {
+  const d = new Date(ms - new Date(ms).getTimezoneOffset() * 60_000);
+  return d.toISOString().slice(0, 16); // value for a datetime-local box, in the browser's time zone
+};
+
+/** One suggested trade, how it turned out, and a form to put in your real entry, SL, TP1, TP and time. */
+function Outcome({ t, onChange }: { t: TrackedIdea; onChange: (patch: Partial<TrackedIdea>) => void }) {
   const r = t.result;
+  const [editing, setEditing] = useState(false);
+  const [err, setErr] = useState("");
+  const [f, setF] = useState({ entry: "", sl: "", tp1: "", tp: "", at: "" });
   const tone = !r || r.status === "OPEN" ? "bg-slate-200 text-slate-800" : r.status === "WIN" ? "bg-emerald-600 text-white" : r.status === "LOSE" ? "bg-rose-600 text-white" : "bg-amber-400 text-slate-900";
+  const label = !r ? "NOT CHECKED" : r.status === "BREAK EVEN" && r.running ? "BREAK EVEN · still monitoring" : r.status;
   const detail = !r ? "not checked yet"
-    : r.status === "WIN" ? `TP reached at ${r.at ? clock(r.at) : "?"}`
-    : r.status === "LOSE" ? `SL reached at ${r.at ? clock(r.at) : "?"}`
-    : r.status === "BREAK EVEN" ? (r.running ? "TP1 reached, SL is now at break-even, still running (WIN if TP is reached)" : `TP1 reached, then price came back to break-even at ${r.at ? clock(r.at) : "?"}`)
-    : `no level reached yet, price now ${r.price == null ? "n/a" : px(r.price)}`;
+    : r.status === "WIN" ? `TP reached at ${r.at ? clock(r.at) : "?"}. Finished.`
+    : r.status === "LOSE" ? `SL reached at ${r.at ? clock(r.at) : "?"}. Finished.`
+    : r.status === "BREAK EVEN" ? (r.running ? "TP1 reached, so the SL is now at break-even. Still monitoring: it ends as WIN if the TP is reached, or BREAK EVEN if price returns to the break-even stop" : `TP1 reached, then price returned to the break-even stop at ${r.at ? clock(r.at) : "?"}. Finished.`)
+    : `no level reached yet, price now ${r.price == null ? "n/a" : px(r.price)}. Still monitoring.`;
+
+  const open = () => {
+    setF({ entry: String(t.entry), sl: String(t.sl), tp1: String(t.tp1), tp: String(t.tp), at: toInput(t.at) });
+    setErr("");
+    setEditing(true);
+  };
+  const save = () => {
+    const lv = { side: t.side, entry: Number(f.entry), sl: Number(f.sl), tp1: Number(f.tp1), tp: Number(f.tp), be: 0 };
+    const bad = checkLevels(lv);
+    if (bad) return setErr(bad);
+    const at = f.at ? new Date(f.at).getTime() : t.at;
+    if (!(at > 0) || at > Date.now()) return setErr("The entry time cannot be in the future.");
+    const g = t.side === "LONG" ? 1 : -1;
+    onChange({ entry: lv.entry, sl: lv.sl, tp1: lv.tp1, tp: lv.tp, be: lv.entry * (1 + g * BREAK_EVEN_FEE), at, edited: true, orig: t.orig ?? { entry: t.entry, sl: t.sl, tp1: t.tp1, tp: t.tp, be: t.be, at: t.at }, result: undefined });
+    setEditing(false);
+  };
+  const box = "w-full rounded border border-slate-300 px-1 py-0.5";
+  const field = (name: "entry" | "sl" | "tp1" | "tp", text: string) => (
+    <label className="flex flex-col">{text}<input type="number" inputMode="decimal" value={f[name]} onChange={(e) => setF({ ...f, [name]: e.target.value })} className={box} /></label>
+  );
+
   return (
-    <div className="rounded border border-slate-200 p-2">
-      <p><b>{t.name}</b> {t.side} · {t.group}{t.confirmed == null ? "" : t.confirmed ? " · confirmed when noted" : " · not confirmed when noted"} <span className={`ml-1 rounded px-1.5 py-0.5 font-bold ${tone}`}>{r ? (r.running ? "BREAK EVEN (running)" : r.status) : "NOT CHECKED"}</span></p>
-      <p className="tabular-nums text-slate-600">Entry {px(t.entry)} · SL {px(t.sl)} · TP1 {px(t.tp1)} · TP {px(t.tp)}</p>
+    <div className={`rounded border p-2 ${t.taken ? "border-indigo-400 bg-indigo-50" : "border-slate-200"}`}>
+      <p><b>{t.name}</b> {t.side} · {t.group}{t.confirmed == null ? "" : t.confirmed ? " · confirmed when noted" : " · not confirmed when noted"} <span className={`ml-1 rounded px-1.5 py-0.5 font-bold ${tone}`}>{label}</span></p>
+      <p className="tabular-nums text-slate-600">Entry {px(t.entry)} · SL {px(t.sl)} · TP1 {px(t.tp1)} · TP {px(t.tp)}{t.edited ? " · your own levels" : ""} · from {clock(t.at)}</p>
       {r && (
         <p>{detail} · {r.r >= 0 ? "+" : ""}{r.r.toFixed(1)}R
           {r.ambiguous ? " · one candle touched two levels, so the worse outcome was counted" : ""}
@@ -38,11 +72,26 @@ function Outcome({ t }: { t: TrackedIdea }) {
           <span className="text-slate-500"> (checked {clock(r.checkedAt)} with {r.interval} candles)</span>
         </p>
       )}
+      <div className="mt-1 flex flex-wrap items-center gap-3">
+        <label className="flex items-center gap-1 font-bold"><input type="checkbox" checked={!!t.taken} onChange={(e) => onChange({ taken: e.target.checked })} />I really entered this trade</label>
+        {!editing && <button type="button" onClick={open} className="font-bold text-indigo-700 underline">Edit my levels</button>}
+        {t.orig && !editing && <button type="button" onClick={() => onChange({ ...t.orig!, edited: false, orig: undefined, result: undefined })} className="font-bold text-slate-600 underline">Back to suggested levels</button>}
+      </div>
+      {editing && (
+        <div className="mt-2 grid gap-2 rounded border border-slate-300 bg-white p-2">
+          <div className="grid grid-cols-2 gap-2">{field("entry", "My entry price")}{field("sl", "My SL")}{field("tp1", "My TP1")}{field("tp", "My TP")}</div>
+          <label className="flex flex-col">When I entered (your time)<input type="datetime-local" value={f.at} onChange={(e) => setF({ ...f, at: e.target.value })} className={box} /></label>
+          <p className="text-[10px] text-slate-500">Checking starts from this time. The break-even stop is set just beyond your entry to cover fees. Saving clears the old result, so press the check button again.</p>
+          {err && <p role="alert" className="text-rose-700">{err}</p>}
+          <div className="flex gap-2">
+            <button type="button" onClick={save} className="rounded-md bg-indigo-600 px-3 py-1 font-bold text-white">Save my levels</button>
+            <button type="button" onClick={() => setEditing(false)} className="rounded-md border border-slate-400 px-3 py-1 font-bold">Cancel</button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
-
-type Frame = { tf: string; bull: number; bear: number; mixed: number };
 
 /** Bold text inside a line: **like this**. */
 function inline(text: string, key: string) {
@@ -126,6 +175,8 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
         rsi1h: sg?.timeframes?.["1H"]?.rsi ?? null, atr1h: sg?.timeframes?.["1H"]?.atr ?? null,
         candle: sg?.timeframes?.["1H"]?.high != null ? { open: sg.timeframes["1H"]!.open, high: sg.timeframes["1H"]!.high, low: sg.timeframes["1H"]!.low, close: sg.timeframes["1H"]!.close, ts: sg.timeframes["1H"]!.candleTs } : null,
         rise4h: sg?.timeframes?.["1H"]?.chg4 ?? null,
+        candle4h: sg?.timeframes?.["4H"]?.high != null ? { open: sg.timeframes["4H"]!.open, high: sg.timeframes["4H"]!.high, low: sg.timeframes["4H"]!.low, close: sg.timeframes["4H"]!.close, ts: sg.timeframes["4H"]!.candleTs } : null,
+        atr4h: sg?.timeframes?.["4H"]?.atr ?? null, rise4h4: sg?.timeframes?.["4H"]?.chg4 ?? null,
         dir15: sg?.timeframes?.["15m"]?.direction ?? null, dir1h: sg?.timeframes?.["1H"]?.direction ?? null, hourPct: sg?.timeframes?.["15m"]?.chg4 ?? null,
         book: b ? { bidsPct: b.buyPct, fillsBuyPct: b.fills?.buyPct ?? null } : null,
         flaggedConfirmed: flags.some((f) => f.pair === r.symbol && f.confirmed),
@@ -197,29 +248,38 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
   };
 
   // Win, break-even and lose counts for each kind of idea, so you can see which rules work
+  const buildStats = (list: TrackedIdea[]) =>
+    [...new Set(list.filter((t) => t.result).map(groupOf))].map((g) => {
+      const items = list.filter((t) => t.result && groupOf(t) === g);
+      const count = (f: (t: TrackedIdea) => boolean) => items.filter(f).length;
+      const closed = items.filter((t) => isFinal(t.result) || t.result?.running);
+      return {
+        g, win: count((t) => t.result!.status === "WIN"), be: count((t) => t.result!.status === "BREAK EVEN"), lose: count((t) => t.result!.status === "LOSE"), open: count((t) => t.result!.status === "OPEN"),
+        avgR: closed.length ? closed.reduce((a, t) => a + t.result!.r, 0) / closed.length : null,
+      };
+    });
   const allIdeas = notes.flatMap((n) => n.ideas ?? []);
-  const stats = [...new Set(allIdeas.filter((t) => t.result).map(groupOf))].map((g) => {
-    const list = allIdeas.filter((t) => t.result && groupOf(t) === g);
-    const count = (f: (t: TrackedIdea) => boolean) => list.filter(f).length;
-    const closed = list.filter((t) => isFinal(t.result) || t.result?.running);
-    return {
-      g, win: count((t) => t.result!.status === "WIN"), be: count((t) => t.result!.status === "BREAK EVEN"), lose: count((t) => t.result!.status === "LOSE"), open: count((t) => t.result!.status === "OPEN"),
-      avgR: closed.length ? closed.reduce((a, t) => a + t.result!.r, 0) / closed.length : null,
-    };
-  });
+  const statsAll = buildStats(allIdeas);
+  const statsTaken = buildStats(allIdeas.filter((t) => t.taken));
+  const statLine = (x: ReturnType<typeof buildStats>[number]) => `${x.g}: ${x.win} win, ${x.be} break even, ${x.lose} lose, ${x.open} open${x.avgR == null ? "" : `, average ${x.avgR >= 0 ? "+" : ""}${x.avgR.toFixed(2)}R`}`;
+
+  const updateIdea = (noteId: number, ideaId: string, patch: Partial<TrackedIdea>) =>
+    save(notesRef.current.map((n) => (n.id === noteId ? { ...n, ideas: n.ideas?.map((t) => (t.id === ideaId ? { ...t, ...patch } : t)) } : n)));
 
   const copyResults = async () => {
     const rowsMd = allIdeas.map((t) => {
       const r = t.result;
-      const out = !r ? "not checked" : r.running ? "BREAK EVEN (running)" : r.status;
-      return `| ${new Date(t.at).toLocaleString()} | ${t.name} | ${t.side} | ${groupOf(t)} | ${px(t.entry)} | ${px(t.sl)} | ${px(t.tp1)} | ${px(t.tp)} | ${out} | ${r ? r.r.toFixed(1) : ""} | ${r?.ambiguous ? "two levels in one candle" : ""}${r?.partial ? " partial data" : ""} |`;
+      const out = !r ? "not checked" : r.status === "BREAK EVEN" && r.running ? "BREAK EVEN (still monitoring)" : r.status;
+      return `| ${new Date(t.at).toLocaleString()} | ${t.name} | ${t.side} | ${groupOf(t)} | ${t.taken ? "yes" : "no"} | ${t.edited ? "yes" : "no"} | ${px(t.entry)} | ${px(t.sl)} | ${px(t.tp1)} | ${px(t.tp)} | ${out} | ${r ? r.r.toFixed(1) : ""} | ${r?.ambiguous ? "two levels in one candle" : ""}${r?.partial ? " partial data" : ""} |`;
     });
     const md = [
       "## Bitget trade idea results",
-      ...stats.map((x) => `- ${x.g}: ${x.win} win, ${x.be} break even, ${x.lose} lose, ${x.open} open${x.avgR == null ? "" : `, average ${x.avgR >= 0 ? "+" : ""}${x.avgR.toFixed(2)}R`}`),
+      ...(statsTaken.length ? ["**Trades I really entered**", ...statsTaken.map((x) => `- ${statLine(x)}`)] : []),
+      "**All ideas, as if entered at the noted price**",
+      ...statsAll.map((x) => `- ${statLine(x)}`),
       "",
-      "| Time | Coin | Side | Type | Entry | SL | TP1 | TP | Result | R | Notes |",
-      "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+      "| Time | Coin | Side | Type | I entered | My levels | Entry | SL | TP1 | TP | Result | R | Notes |",
+      "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
       ...rowsMd,
     ].join("\n");
     try {
@@ -234,7 +294,7 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
   const results = (n: Note) => (
     <div className="mt-2 flex flex-col gap-1">
       <p className="font-bold">Results of these ideas</p>
-      {n.ideas?.length ? n.ideas.map((t) => <Outcome key={t.id} t={t} />) : <p className="text-slate-500">This note has no tracked ideas (it was made before tracking, or no idea was suggested).</p>}
+      {n.ideas?.length ? n.ideas.map((t) => <Outcome key={t.id} t={t} onChange={(patch) => updateIdea(n.id, t.id, patch)} />) : <p className="text-slate-500">This note has no tracked ideas (it was made before tracking, or no idea was suggested).</p>}
     </div>
   );
 
@@ -254,10 +314,17 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
             {allIdeas.length > 0 && <button type="button" onClick={() => void copyResults()} className="rounded-md border border-slate-400 px-3 py-1 font-bold">Copy results to paste</button>}
             {copied && <span className="font-bold text-indigo-700">{copied}</span>}
           </div>
-          {stats.length > 0 && (
+          {statsAll.length > 0 && (
             <div className="rounded-md border border-slate-200 p-2">
-              <p className="font-bold">Track record (all saved notes)</p>
-              {stats.map((x) => <p key={x.g} className="tabular-nums">{x.g}: <b className="text-emerald-700">{x.win} win</b>, <b className="text-amber-700">{x.be} break even</b>, <b className="text-rose-700">{x.lose} lose</b>, {x.open} open{x.avgR == null ? "" : `, average ${x.avgR >= 0 ? "+" : ""}${x.avgR.toFixed(2)}R`}</p>)}
+              {statsTaken.length > 0 && (
+                <>
+                  <p className="font-bold text-indigo-700">Trades I really entered</p>
+                  {statsTaken.map((x) => <p key={x.g} className="tabular-nums">{statLine(x)}</p>)}
+                </>
+              )}
+              <p className={`font-bold ${statsTaken.length ? "mt-1" : ""}`}>All ideas, as if entered at the noted price</p>
+              {statsAll.map((x) => <p key={x.g} className="tabular-nums">{statLine(x)}</p>)}
+              <p className="mt-1 text-[11px] text-slate-500">Each press of the check button looks at every idea that is not finished. An idea only finishes when the TP is reached (WIN), the SL is reached (LOSE), or, after TP1, price returns to the break-even stop (BREAK EVEN). Until then it keeps being monitored.</p>
             </div>
           )}
           {error && <p role="alert" className="text-rose-700">{error}</p>}

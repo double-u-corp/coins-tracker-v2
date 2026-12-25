@@ -47,3 +47,11 @@ export function simulateIdea(l: Level, bars: Bar[]): Sim {
   if (tp1Hit) return { status: "BREAK EVEN", tp1Hit: true, running: true, ambiguous: false, at: null, price, r: 0 };
   return { status: "OPEN", tp1Hit: false, running: false, ambiguous: false, at: null, price, r: price == null ? 0 : (g * (price - l.entry)) / risk };
 }
+
+/** Checks that the levels make sense for the side: a long needs SL < entry < TP1 < TP, a short the reverse. */
+export function checkLevels(l: Level): string | null {
+  const nums = [l.entry, l.sl, l.tp1, l.tp];
+  if (nums.some((x) => !Number.isFinite(x) || x <= 0)) return "Enter a price above 0 in every box.";
+  const ok = l.side === "LONG" ? l.sl < l.entry && l.entry < l.tp1 && l.tp1 < l.tp : l.sl > l.entry && l.entry > l.tp1 && l.tp1 > l.tp;
+  return ok ? null : l.side === "LONG" ? "For a long the order must be SL, then entry, then TP1, then TP, from low to high." : "For a short the order must be SL, then entry, then TP1, then TP, from high to low.";
+}
