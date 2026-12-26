@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { buildSummary, type ActiveIdea, type CoinSnap, type Source, type Tracked } from "@/lib/runSummary";
 import { BREAK_EVEN_FEE } from "@/lib/positionSize";
 import { checkLevels, simulateIdea, type Sim } from "@/lib/trackIdea";
+import { buildTrendSection, trendLine, type TrendShort } from "@/lib/trendAge";
 import { labelOf, type SignalResult } from "./BitgetCardSignal";
 import { computeFlags } from "./BitgetCatalystPanel";
 
@@ -16,6 +17,7 @@ type Orig = { entry: number; sl: number; tp1: number; tp: number; be: number; at
 type TrackedIdea = Tracked & { result?: Result; taken?: boolean; edited?: boolean; orig?: Orig };
 type Note = { id: number; at: number; lean: string; text: string; ideas?: TrackedIdea[] };
 type Frame = { tf: string; bull: number; bear: number; mixed: number };
+const shortOf = (t: ReturnType<typeof trendLine>): TrendShort | null => (t ? { short: t.short, side: t.side, stage: t.stage } : null);
 const STEP_MS: Record<string, number> = { "1m": 60_000, "5m": 300_000, "15m": 900_000 };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const px = (n: number) => n.toLocaleString(undefined, { maximumSignificantDigits: 5 });
@@ -192,6 +194,7 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
         rsi1h: sg?.timeframes?.["1H"]?.rsi ?? null, atr1h: sg?.timeframes?.["1H"]?.atr ?? null,
         candle: sg?.timeframes?.["1H"]?.high != null ? { open: sg.timeframes["1H"]!.open, high: sg.timeframes["1H"]!.high, low: sg.timeframes["1H"]!.low, close: sg.timeframes["1H"]!.close, ts: sg.timeframes["1H"]!.candleTs } : null,
         rise4h: sg?.timeframes?.["1H"]?.chg4 ?? null,
+        trend1h: shortOf(trendLine("1H", sg?.timeframes?.["1H"])), trend4h: shortOf(trendLine("4H", sg?.timeframes?.["4H"])),
         candle4h: sg?.timeframes?.["4H"]?.high != null ? { open: sg.timeframes["4H"]!.open, high: sg.timeframes["4H"]!.high, low: sg.timeframes["4H"]!.low, close: sg.timeframes["4H"]!.close, ts: sg.timeframes["4H"]!.candleTs } : null,
         atr4h: sg?.timeframes?.["4H"]?.atr ?? null, rise4h4: sg?.timeframes?.["4H"]?.chg4 ?? null,
         dir15: sg?.timeframes?.["15m"]?.direction ?? null, dir1h: sg?.timeframes?.["1H"]?.direction ?? null, hourPct: sg?.timeframes?.["15m"]?.chg4 ?? null,
@@ -207,7 +210,7 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
       moodLabel: mood.label,
       btc: a15 ? { m15Pct: a15.open ? (a15.close / a15.open - 1) * 100 : null, hourPct: a15.chg4 ?? null, dir15: a15.direction, dir1h: t?.["1H"]?.direction ?? null } : null,
       breadth15: f15 ? { bull: f15.bull, bear: f15.bear, n: f15.bull + f15.bear + f15.mixed } : null,
-      whale: whaleFresh && whale ? { m15: whale.m15, h1: whale.h1 } : null, sources, priceAt: pricesAt ?? undefined, active: [...activeMap.values()], staleLimit: since ? "this run" : "15 minutes", coins, leverage, mode: size?.mode === "cross" ? "cross" : "isolated",
+      whale: whaleFresh && whale ? { m15: whale.m15, h1: whale.h1 } : null, sources, priceAt: pricesAt ?? undefined, trendMd: buildTrendSection(rows, signals), active: [...activeMap.values()], staleLimit: since ? "this run" : "15 minutes", coins, leverage, mode: size?.mode === "cross" ? "cross" : "isolated",
     });
     const next = [{ id: Date.now(), at: Date.now(), lean: s.lean, text: s.text, ideas: s.tracked }, ...notesRef.current].slice(0, MAX_NOTES);
     save(next);

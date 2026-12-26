@@ -43,11 +43,65 @@ export function macd(c: number[]) {
   return signal.map((s, i) => ({ line: line[i + 8], signal: s, hist: line[i + 8] - s }));
 }
 
+/** When the current MACD momentum began and how far price has travelled since. Measured on completed candles only. */
+export type TrendInfo = {
+  side: "bullish" | "bearish"; // the sign of the MACD histogram
+  known: boolean; // false when the run began before the candles we have, so the real start is earlier
+  flipTs: number; // open time of the first candle of the current run
+  bars: number; // candles in the run, including the latest
+  extremePrice: number; // the top (bearish run) or bottom (bullish run) in the phase before the flip
+  extremeTs: number;
+  runPrice: number; // lowest low (bearish) or highest high (bullish) since the flip
+  fromExtremePct: number;
+  fromExtremeAtr: number; // distance from that top or bottom in normal candles of this timeframe
+  giveback: number; // 0 to 1: how much of the move since the top or bottom has already been retraced
+};
+
+function trendOf(candles: Candle[], rsiAll: number[], macdAll: { hist: number }[], atr: number): { trend: TrendInfo | null; dirs: string } {
+  const first = 33; // first candle that has both an RSI and a MACD value
+  const n = candles.length;
+  const hs: number[] = [];
+  const dirs: string[] = [];
+  for (let t = first; t < n; t++) {
+    const m = macdAll[t - 33], r = rsiAll[t - 14];
+    hs.push(m.hist > 0 ? 1 : m.hist < 0 ? -1 : hs.length ? hs[hs.length - 1] : 0);
+    dirs.push(m.hist > 0 && r >= 50 ? "B" : m.hist < 0 && r < 50 ? "S" : "M"); // the same rule as the direction label
+  }
+  const tail = dirs.slice(-96).join("");
+  const L = hs.length;
+  if (!L || hs[L - 1] === 0) return { trend: null, dirs: tail };
+  const cur = hs[L - 1];
+  let f = L - 1;
+  while (f > 0 && hs[f - 1] === cur) f--; // first candle of the current run
+  const known = f > 0;
+  let gStart = f - 1; // start of the previous, opposite run
+  while (gStart > 0 && hs[gStart - 1] === -cur) gStart--;
+  const flip = f + first;
+  const lo = known ? Math.max(0, Math.min(gStart + first, flip - 12)) : 0; // look back at least 12 candles for the top or bottom
+  const last = candles[n - 1];
+  let extremePrice = cur < 0 ? -Infinity : Infinity, extremeTs = candles[flip].ts, runPrice = cur < 0 ? Infinity : -Infinity;
+  for (let i = lo; i <= flip; i++) {
+    const x = candles[i];
+    if (cur < 0 ? x.high > extremePrice : x.low < extremePrice) { extremePrice = cur < 0 ? x.high : x.low; extremeTs = x.ts; }
+  }
+  for (let i = flip; i < n; i++) runPrice = cur < 0 ? Math.min(runPrice, candles[i].low) : Math.max(runPrice, candles[i].high);
+  const den = Math.abs(extremePrice - runPrice);
+  const giveback = den > 0 ? Math.max(0, Math.min(1, cur < 0 ? (last.close - runPrice) / den : (runPrice - last.close) / den)) : 0;
+  return {
+    dirs: tail,
+    trend: {
+      side: cur < 0 ? "bearish" : "bullish", known, flipTs: candles[flip].ts, bars: n - flip, extremePrice, extremeTs, runPrice,
+      fromExtremePct: (last.close / extremePrice - 1) * 100, fromExtremeAtr: atr > 0 ? Math.abs(last.close - extremePrice) / atr : 0, giveback,
+    },
+  };
+}
+
 export function analyze(candles: Candle[]) {
   if (candles.length < 60) return null; // not enough warm-up
   const c = candles.map((x) => x.close);
-  const [pr, r] = rsi(c).slice(-2);
-  const [pm, m] = macd(c).slice(-2);
+  const rsiAll = rsi(c), macdAll = macd(c);
+  const [pr, r] = rsiAll.slice(-2);
+  const [pm, m] = macdAll.slice(-2);
   const last = candles[candles.length - 1], prev = candles[candles.length - 2];
   const avgVol = candles.slice(-21, -1).reduce((s, x) => s + x.volume, 0) / 20;
   const ratio = avgVol > 0 ? last.volume / avgVol : null;
@@ -86,7 +140,8 @@ export function analyze(candles: Candle[]) {
     tradedValue += value;
   }
   const buy4 = tradedValue > 0 ? (boughtValue / tradedValue) * 100 : null;
-  return { chg4, buy4, open: last.open, high: last.high, low: last.low, close: last.close, sma20, smaUp, atr, support, resistance, score, reasons, direction, rsi: r, ...m, volume: last.volume, avgVolume: avgVol, volumeRatio: ratio, candleTs: last.ts };
+  const { trend, dirs } = trendOf(candles, rsiAll, macdAll, atr);
+  return { trend, dirs, chg4, buy4, open: last.open, high: last.high, low: last.low, close: last.close, sma20, smaUp, atr, support, resistance, score, reasons, direction, rsi: r, ...m, volume: last.volume, avgVolume: avgVol, volumeRatio: ratio, candleTs: last.ts };
 }
 
 export type Analysis = NonNullable<ReturnType<typeof analyze>>;

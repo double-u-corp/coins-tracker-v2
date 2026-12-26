@@ -1,4 +1,5 @@
 import { BUDGET_USDT, planTrade, type PlanResult, type Range } from "./positionSize";
+import type { TrendShort } from "./trendAge";
 
 export type Candle1H = { open: number; high: number; low: number; close: number; ts: number };
 export type CoinSnap = {
@@ -9,6 +10,7 @@ export type CoinSnap = {
   rise4h: number | null; // % change over the last 4 hourly candles
   candle4h: Candle1H | null; atr4h: number | null; rise4h4: number | null; // the same for the 4H timeframe (rise over the last 4 candles of 4H)
   dir15: string | null; dir1h: string | null; hourPct: number | null; // 15m / 1H direction and the move over the last hour
+  trend1h?: TrendShort | null; trend4h?: TrendShort | null; // when the MACD momentum turned and how far the move has gone
   book: { bidsPct: number; fillsBuyPct: number | null } | null;
   flaggedConfirmed: boolean;
 };
@@ -19,13 +21,14 @@ export type SummaryInput = {
   whale: { m15: number | null; h1: number | null } | null;
   coins: CoinSnap[]; leverage: number; mode: "isolated" | "cross"; now?: number;
   priceAt?: number; // when the prices were loaded: the entry prices in the note are from this moment
+  trendMd?: string[]; // the "how long has this been going on" section, built from the saved candle history
   sources?: Source[]; // when each kind of data was loaded, and whether it was fresh enough to use
   active?: ActiveIdea[]; // earlier ideas still being monitored: they are not suggested again
   staleLimit?: string; // how old counts as old, in words: "this run" or "15 minutes"
 };
 export type Source = { name: string; at: number | null; fresh: boolean; used: boolean };
 type Plan = Extract<PlanResult, { ok: true }>;
-export type Idea = { name: string; side: "LONG" | "SHORT"; tier: 1 | 2 | 3; why: string[]; warn: string[]; plan: Plan };
+export type Idea = { name: string; side: "LONG" | "SHORT"; tier: 1 | 2 | 3; why: string[]; warn: string[]; trend: string | null; plan: Plan };
 /** A trade idea from an earlier run that is not finished yet (still open or still monitoring after TP1). */
 export type ActiveIdea = { name: string; side: "LONG" | "SHORT"; kind: "lean" | "hammer"; group: string; at: number; entry: number; sl: number; status: string };
 export type HammerIdea = {
@@ -33,7 +36,7 @@ export type HammerIdea = {
   pattern: "hammer" | "inverted hammer" | "hanging man" | "shooting star";
   trend: "up" | "down"; wickAtr: number; wickPct: number; bodyPct: number; otherWickPct: number;
   trigger: number; triggered: boolean; ageMin: number; openTs: number; closeTs: number; candle: Candle1H; price: number; plan: Plan;
-  book: CoinSnap["book"];
+  book: CoinSnap["book"]; trendAge: string | null;
 };
 /** Exact levels of one suggested trade (the middle of each range), kept so the idea can be checked against later prices. */
 export type Tracked = {
@@ -106,7 +109,7 @@ function hammerWatch(i: SummaryInput, now: number): { found: HammerIdea[]; noTre
         name: c.name, tf, side, shape, pattern, trend, wickAtr, wickPct: (wick / range) * 100, bodyPct: (body / range) * 100,
         otherWickPct: ((shape === "lower" ? upper : lower) / range) * 100, trigger,
         triggered: side === "LONG" ? c.price > trigger : c.price < trigger,
-        ageMin: Math.max(0, Math.round((now - (k.ts + ms)) / 60_000)), openTs: k.ts, closeTs: k.ts + ms, candle: k, price: c.price, plan, book: c.book,
+        ageMin: Math.max(0, Math.round((now - (k.ts + ms)) / 60_000)), openTs: k.ts, closeTs: k.ts + ms, candle: k, price: c.price, plan, book: c.book, trendAge: (tf === "1H" ? c.trend1h : c.trend4h)?.short ?? null,
       });
     }
   }
@@ -171,10 +174,16 @@ export function buildSummary(i: SummaryInput): Summary {
           why.push(`recent trades ${c.book.fillsBuyPct.toFixed(0)}% buys`);
         }
       } else warn.push("no fresh order book data");
+      const tr = c.trend1h ?? null;
+      if (tr) {
+        const sameWay = (side === "LONG") === (tr.side === "bullish");
+        if (sameWay && tr.stage === "LATE") warn.push("the 1H move in this direction is already extended, so this would be a late entry");
+        if (!sameWay) warn.push("this goes against the 1H momentum");
+      }
       if (c.flaggedConfirmed) warn.push("flagged for an abnormal move, check the catalyst panel first");
       const plan = planTrade({ budgetUsdt: BUDGET_USDT, leverage: i.leverage, entry: c.price, dir: side, atr: c.atr1h, candle: c.candle, mode: i.mode });
       if (!plan.ok) { skipped.push(`${c.name}: ${plan.error}`); continue; }
-      scored.push({ name: c.name, side, tier, why, warn, plan, pts });
+      scored.push({ name: c.name, side, tier, why, warn, trend: tr?.short ?? null, plan, pts });
     }
     // Best tier first, so a weaker match only fills the list when fewer than three coins pass the strict checks
     ideas.push(...scored.sort((a, b) => a.tier - b.tier || b.pts - a.pts).slice(0, 3));
@@ -195,6 +204,7 @@ export function buildSummary(i: SummaryInput): Summary {
     md.push(...checks.map((c) => `- ${c.name}: **${c.detail}** → ${c.pts > 0 ? "+1" : c.pts < 0 ? "-1" : "0"}`));
     if ((label === "Bullish" && lean !== "bullish") || (label === "Bearish" && lean !== "bearish") || (label === "Mixed" && lean !== "mixed"))
       md.push(`**Why this can differ from the page:** the Market label on the page says ${label || "n/a"}. It is slower, because it leans on the 4H and 1D coin directions and the 24h breadth, and here it counts as just one of five checks. This note scores short-term checks and needs a total of +3 or -3.`);
+    if (i.trendMd?.length) md.push(...i.trendMd);
     if (i.active?.length) {
       md.push("## Already monitoring", "These ideas from earlier runs are still open, so they are not suggested again. Their prices and order books are updated here.");
       for (const a of i.active) {
@@ -221,7 +231,7 @@ export function buildSummary(i: SummaryInput): Summary {
         md.push(`Sized by the calculator: ${BUDGET_USDT} USDT margin at ${i.leverage}x ${i.mode}.${ideas.length < 3 ? ` Only ${ideas.length} coin${ideas.length === 1 ? "" : "s"} pass the basic checks, so fewer than three ideas.` : ""}`);
         ideas.forEach((d, n) => {
           md.push(`### ${n + 1}. ${d.name}: ${d.side} (${d.tier === 1 ? "strong match" : d.tier === 2 ? "weaker match" : "weakest match"})`);
-          md.push(`- **Why:** ${d.why.join("; ")}`, ...planLines(d.plan, entryOf(d.name), i.leverage, i.mode));
+          md.push(`- **Why:** ${d.why.join("; ")}`, ...(d.trend ? [`- **Trend age (1H):** ${d.trend}`] : []), ...planLines(d.plan, entryOf(d.name), i.leverage, i.mode));
           if (d.warn.length) md.push(`- **Note:** ${d.warn.join("; ")}`);
         });
       }
@@ -239,6 +249,7 @@ export function buildSummary(i: SummaryInput): Summary {
         md.push(
           `- **Found on:** the ${w.tf} candle from ${clock(w.openTs)} to ${new Date(w.closeTs).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} (closed ${w.ageMin} min ago)`,
           `- **Candle:** open ${px(w.candle.open)}, close ${px(w.candle.close)}, high ${px(w.candle.high)}, low ${px(w.candle.low)}`,
+          ...(w.trendAge ? [`- **Trend age (${w.tf}):** ${w.trendAge}`] : []),
           `- **Shape:** body ${w.bodyPct.toFixed(0)}% of the candle, ${w.shape} wick ${w.wickPct.toFixed(0)}% (${w.wickAtr.toFixed(1)}x a normal ${w.tf} candle for this coin), other wick ${w.otherWickPct.toFixed(0)}%, ${w.trend === "down" ? "after a fall" : "after a rise"}`,
           `- **Order book:** ${w.book ? `${w.book.bidsPct.toFixed(0)}% bids${w.book.fillsBuyPct != null ? `, recent trades ${w.book.fillsBuyPct.toFixed(0)}% buys` : ""}, not against this ${w.side}` : "no fresh order book data, so it was not checked"}`,
           `- **Status:** ${w.triggered ? "price is already past the confirm level, so it may be confirmed but late" : "WATCH only, not confirmed yet"}`,

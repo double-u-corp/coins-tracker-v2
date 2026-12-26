@@ -5,13 +5,12 @@ import BitgetMoversPanel from "./BitgetMoversPanel";
 import BitgetBookPanel from "./BitgetBookPanel";
 import BitgetCatalystPanel from "./BitgetCatalystPanel";
 import BitgetSizePanel from "./BitgetSizePanel";
+import { NO_BIAS, trendLine } from "@/lib/trendAge";
 import BitgetSummaryPanel from "./BitgetSummaryPanel";
 import CardSignal, { labelOf, withStreak, type SignalResult } from "./BitgetCardSignal";
 
 const STORAGE_KEY = "bitget-tickers-v1";
 const SIGNAL_KEY = "bitget-signals-v1";
-// Gold token: shown in the cards and in trade ideas, but not counted in the market direction
-const NO_BIAS = new Set(["XAUTUSDT"]);
 // Order the "Run all" button works through, one after another to stay inside Bitget's rate limits
 const STAGES = [["prices", "Prices and signals"], ["flow", "Buyers vs sellers"], ["movers", "15m movers"], ["book", "Order books"], ["news", "Bitget announcements"], ["summary", "Summary note"]] as const;
 const WHALE_KEY = "bitget-whale-v1";
@@ -412,6 +411,9 @@ export default function BitgetTickersView() {
   })();
   const whaleText = (n: number | null | undefined) => (n == null ? "n/a" : `net ${n >= 0 ? "buying" : "selling"} ${Math.abs(n).toFixed(1)}%`);
 
+  const btcRow = rows.find((r) => r.bitgetSymbol === "BTCUSDT");
+  const btcTrend = trendLine("1H", btcRow ? signals[btcRow.symbol]?.timeframes?.["1H"] : null);
+
   const flowCls = "border-slate-200 bg-slate-50 text-slate-800"; // card stays neutral; only the Market text is colored
 
   const failed = rows.filter((r) => r.available && (!signals[r.symbol] || signals[r.symbol].error));
@@ -583,6 +585,7 @@ export default function BitgetTickersView() {
               </li>
             );
           })}
+          {btcTrend && <li>BTC trend: {btcTrend.short}</li>}
           {whale && ([["m15", "15m"], ["h1", "1h"], ["h4", "4h"]] as const).map(([k, name]) => {
             const net = whale.cur[k];
             const prev = whale.prev?.[k];
