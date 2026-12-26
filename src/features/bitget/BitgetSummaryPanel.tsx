@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { buildSummary, type CoinSnap, type Source, type Tracked } from "@/lib/runSummary";
+import { buildSummary, type ActiveIdea, type CoinSnap, type Source, type Tracked } from "@/lib/runSummary";
 import { BREAK_EVEN_FEE } from "@/lib/positionSize";
 import { checkLevels, simulateIdea, type Sim } from "@/lib/trackIdea";
 import { labelOf, type SignalResult } from "./BitgetCardSignal";
@@ -7,6 +7,7 @@ import { computeFlags } from "./BitgetCatalystPanel";
 
 const KEY = "bitget-summary-v1";
 const MAX_NOTES = 10;
+const MAX_AGE = 10 * 864e5; // the candle route covers at most 10 days, so older ideas can no longer be checked
 const FRESH_MS = 15 * 60_000; // without a Run all in progress, data older than this is not trusted
 type RowLike = { name: string; symbol: string; bitgetSymbol: string; lastPrice: number | null; price24hPcnt: number | null; available: boolean };
 type Result = Sim & { checkedAt: number; partial: boolean; interval: string };
@@ -28,7 +29,7 @@ const toInput = (ms: number) => {
 };
 
 /** One suggested trade, how it turned out, and a form to put in your real entry, SL, TP1, TP and time. */
-function Outcome({ t, onChange }: { t: TrackedIdea; onChange: (patch: Partial<TrackedIdea>) => void }) {
+function Outcome({ t, onChange, runLabel }: { t: TrackedIdea; onChange: (patch: Partial<TrackedIdea>) => void; runLabel?: string }) {
   const r = t.result;
   const [editing, setEditing] = useState(false);
   const [err, setErr] = useState("");
@@ -63,6 +64,7 @@ function Outcome({ t, onChange }: { t: TrackedIdea; onChange: (patch: Partial<Tr
 
   return (
     <div className={`rounded border p-2 ${t.taken ? "border-indigo-400 bg-indigo-50" : "border-slate-200"}`}>
+      {runLabel && <p className="text-[10px] font-bold uppercase text-slate-500">Run {runLabel}</p>}
       <p><b>{t.name}</b> {t.side} · {t.group}{t.confirmed == null ? "" : t.confirmed ? " · confirmed when noted" : " · not confirmed when noted"} <span className={`ml-1 rounded px-1.5 py-0.5 font-bold ${tone}`}>{label}</span></p>
       <p className="tabular-nums text-slate-600">Entry {px(t.entry)} · SL {px(t.sl)} · TP1 {px(t.tp1)} · TP {px(t.tp)}{t.edited ? " · your own levels" : ""} · from {clock(t.at)}</p>
       {r && (
@@ -147,8 +149,23 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
     if (Array.isArray(saved)) setNotes(saved);
   }, []);
 
-  const make = () => {
+  /** Brings unfinished ideas up to date first, then writes the note. */
+  const make = async () => {
+    await checkResults();
+    build();
+  };
+
+  const build = () => {
     setError("");
+    // Ideas from earlier runs that are still open or still being monitored are not suggested again
+    const activeMap = new Map<string, ActiveIdea>();
+    for (const n of notesRef.current)
+      for (const t of n.ideas ?? []) {
+        if (isFinal(t.result) || Date.now() - t.at > MAX_AGE) continue;
+        const key = `${t.name}|${t.side}`;
+        if (activeMap.get(key) && activeMap.get(key)!.at >= t.at) continue;
+        activeMap.set(key, { name: t.name, side: t.side, kind: t.kind, group: t.group, at: t.at, entry: t.entry, sl: t.sl, status: t.result ? (t.result.running ? "BREAK EVEN, still monitoring" : "OPEN") : "not checked yet" });
+      }
     const cutoff = since ?? Date.now() - FRESH_MS; // data loaded before this is treated as old
     const savedBook = read<{ at?: number; rows?: { name: string; buyPct: number; at?: number; fills: { buyPct: number } | null }[] }>("bitget-book-v1");
     const bookAt = savedBook?.at ?? null;
@@ -190,13 +207,14 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
       moodLabel: mood.label,
       btc: a15 ? { m15Pct: a15.open ? (a15.close / a15.open - 1) * 100 : null, hourPct: a15.chg4 ?? null, dir15: a15.direction, dir1h: t?.["1H"]?.direction ?? null } : null,
       breadth15: f15 ? { bull: f15.bull, bear: f15.bear, n: f15.bull + f15.bear + f15.mixed } : null,
-      whale: whaleFresh && whale ? { m15: whale.m15, h1: whale.h1 } : null, sources, priceAt: pricesAt ?? undefined, staleLimit: since ? "this run" : "15 minutes", coins, leverage, mode: size?.mode === "cross" ? "cross" : "isolated",
+      whale: whaleFresh && whale ? { m15: whale.m15, h1: whale.h1 } : null, sources, priceAt: pricesAt ?? undefined, active: [...activeMap.values()], staleLimit: since ? "this run" : "15 minutes", coins, leverage, mode: size?.mode === "cross" ? "cross" : "isolated",
     });
-    const next = [{ id: Date.now(), at: Date.now(), lean: s.lean, text: s.text, ideas: s.tracked }, ...notes].slice(0, MAX_NOTES);
+    const next = [{ id: Date.now(), at: Date.now(), lean: s.lean, text: s.text, ideas: s.tracked }, ...notesRef.current].slice(0, MAX_NOTES);
     save(next);
   };
 
   const save = (next: Note[]) => {
+    notesRef.current = next; // so a step that runs right after this one already sees the new list
     setNotes(next);
     try {
       localStorage.removeItem(KEY);
@@ -209,8 +227,7 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
   // Lets the "Run all" button write the note once every other step has finished
   useEffect(() => {
     if (!autoRun) return;
-    make();
-    onAutoDone?.();
+    void make().finally(() => onAutoDone?.());
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoRun]);
 
@@ -219,7 +236,7 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
     if (checking) return;
     setError("");
     setCopied("");
-    const pending = notesRef.current.flatMap((n) => (n.ideas ?? []).filter((t) => !isFinal(t.result)));
+    const pending = notesRef.current.flatMap((n) => (n.ideas ?? []).filter((t) => !isFinal(t.result) && Date.now() - t.at <= MAX_AGE));
     if (!pending.length) return setCopied("Nothing to check: every idea already has a final result, or there are no ideas yet.");
     const from = new Map<string, number>();
     for (const t of pending) from.set(t.symbol, Math.min(from.get(t.symbol) ?? Infinity, t.at));
@@ -291,12 +308,41 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
   };
 
   const latest = notes[0];
+  const runTitle = (n: Note) => new Date(n.at).toLocaleString([], { year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  const [openRun, setOpenRun] = useState<number | null | undefined>(undefined); // undefined: the newest run is open
+  const [openGroup, setOpenGroup] = useState<string | null>(null);
+  const runOpen = (id: number) => (openRun === undefined ? id === latest?.id : openRun === id);
   const results = (n: Note) => (
-    <div className="mt-2 flex flex-col gap-1">
-      <p className="font-bold">Results of these ideas</p>
-      {n.ideas?.length ? n.ideas.map((t) => <Outcome key={t.id} t={t} onChange={(patch) => updateIdea(n.id, t.id, patch)} />) : <p className="text-slate-500">This note has no tracked ideas (it was made before tracking, or no idea was suggested).</p>}
+    <div className="flex flex-col gap-1">
+      <p className="font-bold">Monitoring</p>
+      {n.ideas?.length ? n.ideas.map((t) => <Outcome key={t.id} t={t} onChange={(patch) => updateIdea(n.id, t.id, patch)} />) : <p className="text-slate-500">This run has no tracked ideas (it was made before tracking, every idea was already being monitored, or none was suggested).</p>}
     </div>
   );
+  const tally = (list: TrackedIdea[]) => {
+    const withResult = list.filter((t) => t.result);
+    const c = (st: string) => withResult.filter((t) => t.result!.status === st).length;
+    const done = withResult.filter((t) => isFinal(t.result) || t.result!.running);
+    return { win: c("WIN"), be: c("BREAK EVEN"), lose: c("LOSE"), open: c("OPEN") + list.length - withResult.length, monitoring: withResult.filter((t) => t.result!.running).length, avgR: done.length ? done.reduce((a, t) => a + t.result!.r, 0) / done.length : null };
+  };
+  const tiles = (title: string, list: TrackedIdea[], tone: string) => {
+    const x = tally(list);
+    const tile = (n: string | number, text: string, cls: string) => <div className={`rounded-lg p-2 text-center ${cls}`}><div className="text-lg font-extrabold leading-none">{n}</div><div className="mt-1 text-[10px]">{text}</div></div>;
+    return (
+      <div key={title}>
+        <p className={`mb-1 font-bold ${tone}`}>{title}</p>
+        <div className="grid grid-cols-5 gap-1">
+          {tile(x.win, "Win", "bg-emerald-100 text-emerald-900")}
+          {tile(x.be, "Break even", "bg-amber-100 text-amber-900")}
+          {tile(x.lose, "Lose", "bg-rose-100 text-rose-900")}
+          {tile(x.open, "Open", "bg-slate-100 text-slate-800")}
+          {tile(x.avgR == null ? "n/a" : `${x.avgR >= 0 ? "+" : ""}${x.avgR.toFixed(1)}`, "Average R", "bg-indigo-100 text-indigo-900")}
+        </div>
+        {x.monitoring > 0 && <p className="mt-1 text-[11px] text-amber-800">{x.monitoring} of the break-even ideas hit TP1 and are still being monitored.</p>}
+      </div>
+    );
+  };
+  const entries = notes.flatMap((n) => (n.ideas ?? []).map((t) => ({ n, t })));
+  const badge = (n: number, text: string, cls: string) => (n > 0 ? <span className={`rounded px-1.5 py-0.5 font-bold ${cls}`}>{n} {text}</span> : null);
 
   return (
     <section className="rounded-xl border border-slate-300 bg-white p-3 text-xs text-slate-800">
@@ -306,50 +352,76 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
       {open && (
         <div className="mt-3 flex flex-col gap-2">
           <div className="flex flex-wrap items-center gap-2">
-            <button type="button" onClick={make} className="rounded-md border border-slate-400 px-3 py-1 font-bold">Make note from the latest data</button>
-            <span className="text-slate-500">Made automatically at the end of Run all.</span>
+            <button type="button" disabled={!!checking} onClick={() => void make()} className="rounded-md border border-slate-400 px-3 py-1 font-bold disabled:opacity-60">{checking || "Update open ideas and make a note"}</button>
+            <span className="text-slate-500">Made automatically at the end of Run all. It first updates the ideas that are still open.</span>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <button type="button" disabled={!!checking} onClick={() => void checkResults()} className="rounded-md border border-indigo-500 bg-indigo-600 px-3 py-1 font-bold text-white disabled:opacity-60">{checking || "↻ Fetch updated prices and check results"}</button>
             {allIdeas.length > 0 && <button type="button" onClick={() => void copyResults()} className="rounded-md border border-slate-400 px-3 py-1 font-bold">Copy results to paste</button>}
             {copied && <span className="font-bold text-indigo-700">{copied}</span>}
           </div>
-          {statsAll.length > 0 && (
-            <div className="rounded-md border border-slate-200 p-2">
-              {statsTaken.length > 0 && (
-                <>
-                  <p className="font-bold text-indigo-700">Trades I really entered</p>
-                  {statsTaken.map((x) => <p key={x.g} className="tabular-nums">{statLine(x)}</p>)}
-                </>
-              )}
-              <p className={`font-bold ${statsTaken.length ? "mt-1" : ""}`}>All ideas, as if entered at the noted price</p>
-              {statsAll.map((x) => <p key={x.g} className="tabular-nums">{statLine(x)}</p>)}
-              <p className="mt-1 text-[11px] text-slate-500">Each press of the check button looks at every idea that is not finished. An idea only finishes when the TP is reached (WIN), the SL is reached (LOSE), or, after TP1, price returns to the break-even stop (BREAK EVEN). Until then it keeps being monitored.</p>
-            </div>
-          )}
           {error && <p role="alert" className="text-rose-700">{error}</p>}
           {!latest && <p className="text-slate-500">No note yet. Press Run all, or make one from whatever is loaded now.</p>}
-          {latest && (
-            <div className="rounded-lg border border-slate-200 p-2">
-              <p className="mb-1 font-bold">{new Date(latest.at).toLocaleString()}</p>
-              <Markdown text={latest.text} />
-              {results(latest)}
+
+          {allIdeas.length > 0 && (
+            <div className="flex flex-col gap-3 rounded-xl border border-slate-300 bg-slate-50 p-2">
+              <p className="text-sm font-bold">Trade tracking dashboard</p>
+              {statsTaken.length > 0 && tiles("Trades I really entered", allIdeas.filter((t) => t.taken), "text-indigo-700")}
+              {tiles("All ideas, as if entered at the noted price", allIdeas, "text-slate-800")}
+              <div className="flex flex-col gap-1">
+                <p className="font-bold">By type (tap one to open its monitoring)</p>
+                {statsAll.map((x) => {
+                  const on = openGroup === x.g;
+                  return (
+                    <div key={x.g}>
+                      <button type="button" aria-expanded={on} onClick={() => setOpenGroup(on ? null : x.g)} className={`flex w-full flex-wrap items-center justify-between gap-1 rounded border px-2 py-1 text-left ${on ? "border-indigo-500 bg-white" : "border-slate-200 bg-white"}`}>
+                        <b>{x.g}</b>
+                        <span className="flex flex-wrap items-center gap-1">{badge(x.win, "win", "bg-emerald-100 text-emerald-900")}{badge(x.be, "break even", "bg-amber-100 text-amber-900")}{badge(x.lose, "lose", "bg-rose-100 text-rose-900")}{badge(x.open, "open", "bg-slate-200 text-slate-800")}</span>
+                      </button>
+                      {on && (
+                        <div className="mt-1 flex flex-col gap-1">
+                          {entries.filter((e) => e.t.result && groupOf(e.t) === x.g).map(({ n, t }) => <Outcome key={t.id} t={t} runLabel={runTitle(n)} onChange={(patch) => updateIdea(n.id, t.id, patch)} />)}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+                <p className="text-[11px] text-slate-500">Each press of the check button looks at every idea that is not finished. An idea only finishes when the TP is reached (WIN), the SL is reached (LOSE), or, after TP1, price returns to the break-even stop (BREAK EVEN). Until then it keeps being monitored. Ideas older than 10 days can no longer be checked.</p>
+              </div>
             </div>
           )}
-          {notes.length > 1 && (
+
+          {notes.length > 0 && (
             <div className="flex flex-col gap-1">
               <div className="flex items-center justify-between">
-                <p className="font-bold">Earlier notes ({notes.length - 1})</p>
+                <p className="font-bold">Runs ({notes.length}, newest first)</p>
                 <button type="button" onClick={() => save([])} className="font-bold text-rose-700 underline">Delete all</button>
               </div>
-              {notes.slice(1).map((n) => (
-                <details key={n.id} className="rounded border border-slate-200 p-2">
-                  <summary className="cursor-pointer">{new Date(n.at).toLocaleString()} · leaning {n.lean}</summary>
-                  <div className="mt-1"><Markdown text={n.text} /></div>
-                  {results(n)}
-                  <button type="button" onClick={() => save(notes.filter((x) => x.id !== n.id))} className="mt-1 font-bold text-rose-700 underline">Delete</button>
-                </details>
-              ))}
+              {notes.map((n) => {
+                const x = tally(n.ideas ?? []);
+                const on = runOpen(n.id);
+                return (
+                  <div key={n.id} className={`rounded-lg border ${on ? "border-indigo-500" : "border-slate-200"}`}>
+                    <button type="button" aria-expanded={on} onClick={() => setOpenRun(on ? null : n.id)} className="flex w-full flex-wrap items-center justify-between gap-1 px-2 py-2 text-left">
+                      <span><b className="text-[13px]">{runTitle(n)}</b> <span className="text-slate-500">· leaning {n.lean}</span></span>
+                      <span className="flex flex-wrap items-center gap-1">
+                        {n.ideas?.length ? <>{badge(x.win, "win", "bg-emerald-100 text-emerald-900")}{badge(x.be, "break even", "bg-amber-100 text-amber-900")}{badge(x.lose, "lose", "bg-rose-100 text-rose-900")}{badge(x.open, "open", "bg-slate-200 text-slate-800")}</> : <span className="text-slate-500">no new ideas</span>}
+                        <span className="text-slate-500">{on ? "▲" : "▼"}</span>
+                      </span>
+                    </button>
+                    {on && (
+                      <div className="border-t border-slate-200 p-2">
+                        {results(n)}
+                        <details className="mt-2" open={n.id === latest?.id}>
+                          <summary className="cursor-pointer font-bold">Read the note</summary>
+                          <div className="mt-1"><Markdown text={n.text} /></div>
+                        </details>
+                        <button type="button" onClick={() => save(notes.filter((z) => z.id !== n.id))} className="mt-2 font-bold text-rose-700 underline">Delete this run</button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
           <div className="rounded-md border border-amber-200 bg-amber-50 p-2 text-[11px] leading-snug text-amber-900">
