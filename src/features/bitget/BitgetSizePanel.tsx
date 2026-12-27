@@ -50,13 +50,27 @@ export default function BitgetSizePanel({ coins }: { coins: { name: string; pric
   const input = "w-full rounded-md border border-slate-300 px-2 py-1";
 
   return (
-    <section className="rounded-xl border border-slate-300 bg-white p-3 text-xs text-slate-800">
-      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="w-full rounded-md border border-indigo-500 bg-indigo-600 px-3 py-2 font-bold text-white sm:w-auto">
-        {open ? "Hide" : "Show"} position size calculator
-      </button>
+    <section className="rounded-xl border border-slate-200 bg-white text-xs text-slate-800 shadow-sm">
+      <div className="flex items-center gap-2 px-3 py-2">
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-sm font-bold text-slate-900">Position size</h2>
+            <span className="text-[11px] text-slate-400">{BUDGET_USDT} USDT margin · {s.lev === "custom" ? s.custom || "?" : s.lev}x {s.mode}</span>
+          </div>
+        </div>
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-label={open ? "Collapse position size" : "Expand position size"}
+          onClick={() => setOpen(!open)}
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
+        >
+          <span className="text-sm leading-none" aria-hidden>{open ? "▲" : "▼"}</span>
+        </button>
+      </div>
       {open && (
-        <div className="mx-auto mt-3 flex w-full max-w-md flex-col gap-2">
-          <p className="text-center text-sm font-bold">Budget per trade: {BUDGET_USDT} USDT</p>
+        <div className="mx-auto flex w-full max-w-md flex-col gap-2 border-t border-slate-100 px-3 pb-3 pt-2">
+          <p className="text-center text-[11px] font-bold text-slate-600">Budget per trade: {BUDGET_USDT} USDT</p>
           {field("Coin", (
             <select value={coin} onChange={(e) => { const c = coins.find((x) => x.name === e.target.value); setCoin(e.target.value); if (c?.price) setEntry(String(c.price)); setShown(false); }} className={input}>
               <option value="">Pick a coin…</option>

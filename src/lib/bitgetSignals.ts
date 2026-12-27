@@ -168,7 +168,8 @@ export function decide(
   if (vetoed) blockers.push(`${higher.join(" and ")} opposing`);
   if (side > 0 && h1.rsi >= 70) blockers.push(`RSI ${h1.rsi.toFixed(1)} is overbought`);
   if (side < 0 && h1.rsi <= 30) blockers.push(`RSI ${h1.rsi.toFixed(1)} is oversold`);
-  if (h1.volumeRatio == null || h1.volumeRatio < 1) blockers.push(`volume ${h1.volumeRatio?.toFixed(2) ?? "?"}x is below average`);
+  // Require clearly above-average volume (1.2x), not just barely average
+  if (h1.volumeRatio == null || h1.volumeRatio < 1.2) blockers.push(`volume ${h1.volumeRatio?.toFixed(2) ?? "?"}x is below 1.2x average`);
   if (side !== 0 && Math.sign(h1.hist) !== side) blockers.push("MACD does not agree");
   const signal = blockers.length ? "WAIT" : side > 0 ? "LONG" : "SHORT";
   const bias = blockers.length ? `Waiting: ${blockers.join(", ")}` : "All checks passed";
@@ -181,7 +182,7 @@ export function decide(
   }
   let confidence = Math.abs(score) * 6;
   for (const t of TIMEFRAMES.filter((x) => x !== primary && x !== "3D")) confidence += sign(t) * side * 10;
-  if (h1.volumeRatio == null || h1.volumeRatio < 1) confidence -= 15;
+  if (h1.volumeRatio == null || h1.volumeRatio < 1.2) confidence -= 15;
   if (vetoed) confidence = Math.min(confidence, 20);
   return { score, signal, bias, confidence: Math.round(Math.max(0, Math.min(95, confidence))), conflict, watch };
 }

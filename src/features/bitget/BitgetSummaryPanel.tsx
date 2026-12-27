@@ -15,7 +15,16 @@ type Result = Sim & { checkedAt: number; partial: boolean; interval: string };
 type Orig = { entry: number; sl: number; tp1: number; tp: number; be: number; at: number };
 // edited: you replaced the suggested levels with your own. orig: the suggested levels, kept so you can go back.
 // reversed: you flipped the suggested side and kept monitoring the opposite direction with rebuilt levels.
-type TrackedIdea = Tracked & { result?: Result; edited?: boolean; orig?: Orig; reversed?: boolean; origSide?: "LONG" | "SHORT" };
+// watchNote / confirmedAt: hammer confirm flow updated by Check results.
+type TrackedIdea = Tracked & {
+  result?: Result;
+  edited?: boolean;
+  orig?: Orig;
+  reversed?: boolean;
+  origSide?: "LONG" | "SHORT";
+  watchNote?: string;
+  confirmedAt?: number;
+};
 type Note = { id: number; at: number; lean: string; text: string; ideas?: TrackedIdea[] };
 type Frame = { tf: string; bull: number; bear: number; mixed: number };
 const shortOf = (t: ReturnType<typeof trendLine>): TrendShort | null => (t ? { short: t.short, side: t.side, stage: t.stage } : null);
@@ -24,6 +33,8 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const px = (n: number) => n.toLocaleString(undefined, { maximumSignificantDigits: 5 });
 const clock = (t: number) => new Date(t).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 const isFinal = (r?: Result) => !!r && r.status !== "OPEN" && !r.running;
+const isWatch = (t: TrackedIdea) => t.kind === "hammer" && t.confirmed === false;
+const isArmed = (t: TrackedIdea) => t.kind !== "hammer" || t.confirmed === true;
 const groupOf = (t: TrackedIdea) => (t.kind === "hammer" ? `${t.group} (${t.confirmed ? "confirmed" : "watch"})` : t.group);
 
 const toInput = (ms: number) => {
@@ -67,9 +78,21 @@ function Outcome({ t, onChange, onDelete, runLabel }: { t: TrackedIdea; onChange
   const [editing, setEditing] = useState(false);
   const [err, setErr] = useState("");
   const [f, setF] = useState({ entry: "", sl: "", tp1: "", tp: "", at: "" });
-  const tone = !r || r.status === "OPEN" ? "bg-slate-200 text-slate-800" : r.status === "WIN" ? "bg-emerald-600 text-white" : r.status === "LOSE" ? "bg-rose-600 text-white" : "bg-amber-400 text-slate-900";
-  const label = !r ? "NOT CHECKED" : r.status === "BREAK EVEN" && r.running ? "BREAK EVEN · still monitoring" : r.status;
-  const detail = !r ? "not checked yet"
+  const watching = isWatch(t);
+  const tone = watching ? "bg-violet-200 text-violet-900"
+    : !r || r.status === "OPEN" ? "bg-slate-200 text-slate-800"
+    : r.status === "WIN" ? "bg-emerald-600 text-white"
+    : r.status === "LOSE" ? "bg-rose-600 text-white"
+    : "bg-amber-400 text-slate-900";
+  const label = watching ? "WATCH"
+    : !r ? (t.confirmed ? "READY · not checked" : "NOT CHECKED")
+    : r.status === "BREAK EVEN" && r.running ? "BREAK EVEN · still monitoring"
+    : r.status;
+  const detail = watching
+    ? (t.watchNote || (t.trigger != null
+      ? `Waiting for a later candle to close ${t.side === "LONG" ? "above" : "below"} ${px(t.trigger)}. Press Check results to update.`
+      : "Waiting for confirm. Press Check results to update."))
+    : !r ? (t.confirmedAt ? `Confirmed at ${clock(t.confirmedAt)}. Levels are live — press Check results to track SL / TP.` : "not checked yet")
     : r.status === "WIN" ? `TP reached at ${r.at ? clock(r.at) : "?"}. Finished.`
     : r.status === "LOSE" ? `SL reached at ${r.at ? clock(r.at) : "?"}. Finished.`
     : r.status === "BREAK EVEN" ? (r.running ? "TP1 reached, so the SL is now at break-even. Still monitoring: it ends as WIN if the TP is reached, or BREAK EVEN if price returns to the break-even stop" : `TP1 reached, then price returned to the break-even stop at ${r.at ? clock(r.at) : "?"}. Finished.`)
@@ -102,10 +125,14 @@ function Outcome({ t, onChange, onDelete, runLabel }: { t: TrackedIdea; onChange
         <b>{t.name}</b> {t.side}
         {t.reversed && t.origSide ? <span className="ml-1 rounded bg-violet-200 px-1.5 py-0.5 text-[10px] font-bold text-violet-900">reversed from {t.origSide}</span> : null}
         {" · "}{t.group}
-        {t.confirmed == null ? "" : t.confirmed ? " · confirmed when noted" : " · not confirmed when noted"}
+        {t.kind === "hammer" && t.confirmed === true && t.confirmedAt ? ` · confirmed ${clock(t.confirmedAt)}` : ""}
         <span className={`ml-1 rounded px-1.5 py-0.5 font-bold ${tone}`}>{label}</span>
       </p>
-      <p className="tabular-nums text-slate-600">Entry {px(t.entry)} · SL {px(t.sl)} · TP1 {px(t.tp1)} · TP {px(t.tp)}{t.edited ? " · your own levels" : ""} · from {clock(t.at)}</p>
+      <p className="tabular-nums text-slate-600">
+        {watching && t.trigger != null ? <>Confirm {px(t.trigger)} · </> : null}
+        Entry {px(t.entry)} · SL {px(t.sl)} · TP1 {px(t.tp1)} · TP {px(t.tp)}
+        {t.edited ? " · your own levels" : ""} · from {clock(t.at)}
+      </p>
       {r && (
         <p>{detail} · {r.r >= 0 ? "+" : ""}{r.r.toFixed(1)}R
           {r.ambiguous ? " · one candle touched two levels, so the worse outcome was counted" : ""}
@@ -220,12 +247,28 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
     setError("");
     // Ideas from earlier runs that are still open or still being monitored are not suggested again
     const activeMap = new Map<string, ActiveIdea>();
+    const now = Date.now();
     for (const n of notesRef.current)
       for (const t of n.ideas ?? []) {
-        if (isFinal(t.result) || Date.now() - t.at > MAX_AGE) continue;
+        const age = now - t.at;
+        // Keep recent LOSE for 6h so the note does not re-offer the same loser
+        if (t.result?.status === "LOSE" && age <= 6 * 36e5) {
+          const key = `${t.name}|${t.side}`;
+          if (!activeMap.get(key) || activeMap.get(key)!.at < t.at)
+            activeMap.set(key, { name: t.name, side: t.side, kind: t.kind, group: t.group, at: t.at, entry: t.entry, sl: t.sl, status: "LOSE" });
+          continue;
+        }
+        if (isFinal(t.result) || age > MAX_AGE) continue;
         const key = `${t.name}|${t.side}`;
         if (activeMap.get(key) && activeMap.get(key)!.at >= t.at) continue;
-        activeMap.set(key, { name: t.name, side: t.side, kind: t.kind, group: t.group, at: t.at, entry: t.entry, sl: t.sl, status: t.result ? (t.result.running ? "BREAK EVEN, still monitoring" : "OPEN") : "not checked yet" });
+        const status = isWatch(t)
+          ? "WATCH, waiting for confirm"
+          : t.result
+            ? (t.result.running ? "BREAK EVEN, still monitoring" : "OPEN")
+            : t.confirmed
+              ? "confirmed, not checked yet"
+              : "not checked yet";
+        activeMap.set(key, { name: t.name, side: t.side, kind: t.kind, group: t.group, at: t.at, entry: t.entry, sl: t.sl, status });
       }
     const cutoff = since ?? Date.now() - FRESH_MS; // data loaded before this is treated as old
     const savedBook = read<{ at?: number; rows?: { name: string; buyPct: number; at?: number; fills: { buyPct: number } | null }[] }>("bitget-book-v1");
@@ -293,7 +336,11 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoRun]);
 
-  /** Fetch candles since each unfinished idea was noted, then see which level was reached first. */
+  /**
+   * Fetch candles for unfinished ideas.
+   * - Hammer still on WATCH: look for a completed TF bar that closed past the confirm trigger → arm it.
+   * - Armed ideas (lean, or confirmed hammer): simulate SL / TP1 / TP from the entry time.
+   */
   const checkResults = async () => {
     if (checking) return;
     setError("");
@@ -301,10 +348,17 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
     const pending = notesRef.current.flatMap((n) => (n.ideas ?? []).filter((t) => !isFinal(t.result) && Date.now() - t.at <= MAX_AGE));
     if (!pending.length) return setCopied("Nothing to check: every idea already has a final result, or there are no ideas yet.");
     const from = new Map<string, number>();
-    for (const t of pending) from.set(t.symbol, Math.min(from.get(t.symbol) ?? Infinity, t.at));
+    for (const t of pending) {
+      // For watch hammers, load from the pattern candle so we can see later closes
+      const since = isWatch(t) && t.patternTs != null ? t.patternTs : t.at;
+      from.set(t.symbol, Math.min(from.get(t.symbol) ?? Infinity, since));
+    }
     const done = new Map<string, Result>();
+    const patches = new Map<string, Partial<TrackedIdea>>();
     const failed: string[] = [];
     let n = 0;
+    let newlyConfirmed = 0;
+    let stillWatching = 0;
     for (const [symbol, since0] of from) {
       setChecking(`Checking ${++n} of ${from.size}`);
       try {
@@ -313,16 +367,89 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
         if (!r.ok) throw new Error(j.error);
         const bars = (j.bars as number[][]).map(([ts, high, low, close]) => ({ ts, high, low, close }));
         for (const t of pending.filter((x) => x.symbol === symbol)) {
-          const own = bars.filter((b) => b.ts >= t.at);
-          done.set(t.id, { ...simulateIdea(t, own), checkedAt: Date.now(), partial: own.length === 0 || j.from > t.at + (STEP_MS[j.interval] ?? 0), interval: j.interval });
+          // --- Hammer confirm step ---
+          if (isWatch(t) && t.trigger != null && t.tfMs != null && t.patternTs != null) {
+            const patternClose = t.patternTs + t.tfMs;
+            // Completed bars of this TF: open time aligned to tfMs, fully closed, after the pattern
+            const closed = bars.filter((b) => b.ts >= patternClose && b.ts + t.tfMs! <= Date.now() + 60_000);
+            // Prefer true TF opens when interval is fine-grained: take last bar whose open is on a TF boundary if possible
+            const tfBars = closed.filter((b) => b.ts % t.tfMs! === 0);
+            const candidates = tfBars.length ? tfBars : closed;
+            let confirmBar: (typeof bars)[0] | null = null;
+            for (const b of candidates) {
+              const ok = t.side === "LONG" ? b.close > t.trigger! : b.close < t.trigger!;
+              if (ok) { confirmBar = b; break; }
+            }
+            // Also accept: current price already through trigger and at least one full TF has passed since pattern
+            if (!confirmBar && candidates.length === 0 && bars.length) {
+              const last = bars[bars.length - 1];
+              const through = t.side === "LONG" ? last.close > t.trigger! : last.close < t.trigger!;
+              if (through && Date.now() >= patternClose + t.tfMs!) {
+                // Not a clean close — keep watching, note price is through
+                patches.set(t.id, {
+                  watchNote: `Price is through ${px(t.trigger!)}, but no full ${t.tfMs === 36e5 ? "1H" : "4H"} close past the level yet. Still WATCH.`,
+                });
+                stillWatching++;
+                continue;
+              }
+            }
+            if (!confirmBar) {
+              const last = bars[bars.length - 1];
+              patches.set(t.id, {
+                watchNote: last
+                  ? `Still WATCH. Last price ${px(last.close)}; need a close ${t.side === "LONG" ? "above" : "below"} ${px(t.trigger!)}.`
+                  : `Still WATCH. Need a close ${t.side === "LONG" ? "above" : "below"} ${px(t.trigger!)}.`,
+              });
+              stillWatching++;
+              continue;
+            }
+            // Confirmed: arm the idea from the confirm bar close time
+            const confirmedAt = confirmBar.ts + t.tfMs!;
+            const g = t.side === "LONG" ? 1 : -1;
+            patches.set(t.id, {
+              confirmed: true,
+              confirmedAt,
+              at: confirmedAt,
+              entry: confirmBar.close,
+              be: confirmBar.close * (1 + g * BREAK_EVEN_FEE),
+              watchNote: `Confirmed on close ${px(confirmBar.close)} at ${clock(confirmedAt)}. Levels live — next Check results tracks SL / TP.`,
+              result: undefined,
+            });
+            newlyConfirmed++;
+            continue;
+          }
+
+          // --- Armed ideas: normal SL / TP simulation ---
+          if (!isArmed(t)) continue;
+          const start = t.confirmedAt ?? t.at;
+          const own = bars.filter((b) => b.ts >= start);
+          done.set(t.id, {
+            ...simulateIdea({ ...t, at: start }, own),
+            checkedAt: Date.now(),
+            partial: own.length === 0 || j.from > start + (STEP_MS[j.interval] ?? 0),
+            interval: j.interval,
+          });
         }
       } catch (e) {
         failed.push(`${symbol.replace("USDT", "")}: ${(e as Error).message}`);
       }
       await sleep(250);
     }
-    save(notesRef.current.map((nt) => ({ ...nt, ideas: nt.ideas?.map((t) => (done.has(t.id) ? { ...t, result: done.get(t.id) } : t)) })));
+    save(notesRef.current.map((nt) => ({
+      ...nt,
+      ideas: nt.ideas?.map((t) => {
+        const patch = patches.get(t.id);
+        const res = done.get(t.id);
+        if (!patch && !res) return t;
+        return { ...t, ...patch, ...(res ? { result: res } : {}) };
+      }),
+    })));
     setChecking("");
+    const bits: string[] = [];
+    if (newlyConfirmed) bits.push(`${newlyConfirmed} pattern(s) confirmed — ready to enter`);
+    if (stillWatching) bits.push(`${stillWatching} still on WATCH`);
+    if (done.size) bits.push(`${done.size} level check(s) updated`);
+    if (bits.length) setCopied(bits.join(" · "));
     if (failed.length) setError(`Could not check: ${failed.join("; ")}`);
   };
 
@@ -373,13 +500,39 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
   };
 
   const latest = notes[0];
+  const earlier = notes.slice(1);
   const runTitle = (n: Note) => new Date(n.at).toLocaleString([], { year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-  const [openRun, setOpenRun] = useState<number | null | undefined>(undefined); // undefined: the newest run is open
+  // null = nothing expanded; otherwise the id of the expanded run (latest starts expanded once)
+  const [openRun, setOpenRun] = useState<number | null>(null);
   const [openGroup, setOpenGroup] = useState<string | null>(null);
-  const runOpen = (id: number) => (openRun === undefined ? id === latest?.id : openRun === id);
+  const [dashOpen, setDashOpen] = useState(false);
+  const [earlierOpen, setEarlierOpen] = useState(false);
+  const sectionRef = useRef<HTMLElement | null>(null);
+  const scrollLock = useRef<number | null>(null);
+
+  // Keep latest expanded when a new note arrives; do not force-open older runs
+  useEffect(() => {
+    if (latest && openRun === null) setOpenRun(latest.id);
+  }, [latest?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Prevent page jump when expanding/collapsing a run (layout shift used to scroll to coin cards)
+  useEffect(() => {
+    if (scrollLock.current == null) return;
+    const y = scrollLock.current;
+    scrollLock.current = null;
+    requestAnimationFrame(() => {
+      window.scrollTo({ top: y, behavior: "instant" as ScrollBehavior });
+    });
+  }, [openRun, openGroup, dashOpen, earlierOpen, open]);
+
+  const toggleRun = (id: number) => {
+    scrollLock.current = window.scrollY;
+    setOpenRun((cur) => (cur === id ? null : id));
+  };
+
   const results = (n: Note) => (
-    <div className="flex flex-col gap-1">
-      <p className="font-bold">Monitoring</p>
+    <div className="flex flex-col gap-1.5">
+      <p className="text-[11px] font-bold uppercase tracking-wide text-slate-500">Ideas in this run</p>
       {n.ideas?.length
         ? n.ideas.map((t) => (
             <Outcome
@@ -389,7 +542,7 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
               onDelete={() => removeIdea(n.id, t.id)}
             />
           ))
-        : <p className="text-slate-500">This run has no tracked ideas (it was made before tracking, every idea was already being monitored, or none was suggested).</p>}
+        : <p className="text-slate-500">No tracked ideas in this run.</p>}
     </div>
   );
   const tally = (list: TrackedIdea[]) => {
@@ -400,117 +553,245 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
   };
   const tiles = (title: string, list: TrackedIdea[], tone: string) => {
     const x = tally(list);
-    const tile = (n: string | number, text: string, cls: string) => <div className={`rounded-lg p-2 text-center ${cls}`}><div className="text-lg font-extrabold leading-none">{n}</div><div className="mt-1 text-[10px]">{text}</div></div>;
+    const tile = (n: string | number, text: string, cls: string) => <div className={`rounded-md p-1.5 text-center ${cls}`}><div className="text-base font-extrabold leading-none">{n}</div><div className="mt-0.5 text-[10px]">{text}</div></div>;
     return (
       <div key={title}>
-        <p className={`mb-1 font-bold ${tone}`}>{title}</p>
+        <p className={`mb-1 text-[11px] font-bold ${tone}`}>{title}</p>
         <div className="grid grid-cols-5 gap-1">
           {tile(x.win, "Win", "bg-emerald-100 text-emerald-900")}
           {tile(x.be, "Break even", "bg-amber-100 text-amber-900")}
           {tile(x.lose, "Lose", "bg-rose-100 text-rose-900")}
           {tile(x.open, "Open", "bg-slate-100 text-slate-800")}
-          {tile(x.avgR == null ? "n/a" : `${x.avgR >= 0 ? "+" : ""}${x.avgR.toFixed(1)}`, "Average R", "bg-indigo-100 text-indigo-900")}
+          {tile(x.avgR == null ? "n/a" : `${x.avgR >= 0 ? "+" : ""}${x.avgR.toFixed(1)}`, "Avg R", "bg-indigo-100 text-indigo-900")}
         </div>
-        {x.monitoring > 0 && <p className="mt-1 text-[11px] text-amber-800">{x.monitoring} of the break-even ideas hit TP1 and are still being monitored.</p>}
+        {x.monitoring > 0 && <p className="mt-1 text-[11px] text-amber-800">{x.monitoring} break-even idea(s) still monitoring after TP1.</p>}
       </div>
     );
   };
   const entries = notes.flatMap((n) => (n.ideas ?? []).map((t) => ({ n, t })));
-  const badge = (n: number, text: string, cls: string) => (n > 0 ? <span className={`rounded px-1.5 py-0.5 font-bold ${cls}`}>{n} {text}</span> : null);
+  const badge = (n: number, text: string, cls: string) => (n > 0 ? <span className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${cls}`}>{n} {text}</span> : null);
+  const leanTone = (lean: string) =>
+    lean === "bullish" ? "bg-emerald-100 text-emerald-800"
+      : lean === "bearish" ? "bg-rose-100 text-rose-800"
+      : "bg-slate-100 text-slate-700";
+
+  const renderRunBody = (n: Note) => (
+    <div className="border-t border-slate-200 p-2">
+      {results(n)}
+      <details className="mt-2 rounded border border-slate-200 bg-white">
+        <summary className="cursor-pointer select-none px-2 py-1.5 text-[11px] font-bold text-slate-700">Read the note</summary>
+        <div className="border-t border-slate-100 px-2 py-1"><Markdown text={n.text} /></div>
+      </details>
+      <div className="mt-2 flex flex-wrap items-center gap-3">
+        <button type="button" onClick={() => { scrollLock.current = window.scrollY; save(notes.filter((z) => z.id !== n.id)); }} className="text-[11px] font-bold text-rose-700 underline">
+          Delete this run
+        </button>
+      </div>
+    </div>
+  );
 
   return (
-    <section className="rounded-xl border border-slate-300 bg-white p-3 text-xs text-slate-800">
-      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="w-full rounded-md border border-indigo-500 bg-indigo-600 px-3 py-2 font-bold text-white sm:w-auto">
-        {open ? "Hide" : "Show"} run summary note{latest ? ` (${latest.lean})` : ""}
-      </button>
+    <section ref={sectionRef} className="rounded-xl border border-slate-200 bg-white text-xs text-slate-800 shadow-sm">
+      {/* Compact header: title + lean + chevron */}
+      <div className="flex items-center gap-2 px-3 py-2">
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-sm font-bold text-slate-900">Run summary</h2>
+            {latest ? (
+              <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide ${leanTone(latest.lean)}`}>
+                {latest.lean}
+              </span>
+            ) : (
+              <span className="text-[11px] text-slate-400">no note yet</span>
+            )}
+            {latest && (
+              <span className="truncate text-[11px] text-slate-500">{runTitle(latest)}</span>
+            )}
+          </div>
+        </div>
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-label={open ? "Collapse run summary" : "Expand run summary"}
+          onClick={() => { scrollLock.current = window.scrollY; setOpen(!open); }}
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
+        >
+          <span className="text-sm leading-none" aria-hidden>{open ? "▲" : "▼"}</span>
+        </button>
+      </div>
+
       {open && (
-        <div className="mt-3 flex flex-col gap-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <button type="button" disabled={!!checking} onClick={() => void make()} className="rounded-md border border-slate-400 px-3 py-1 font-bold disabled:opacity-60">{checking || "Update open ideas and make a note"}</button>
-            <span className="text-slate-500">Made automatically at the end of Run all. It first updates the ideas that are still open.</span>
+        <div className="border-t border-slate-100 px-3 pb-3 pt-2">
+          {/* Actions */}
+          <div className="mb-3 flex flex-wrap items-center gap-2">
+            <button type="button" disabled={!!checking} onClick={() => void make()} className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-bold hover:bg-slate-50 disabled:opacity-60">
+              {checking || "Update + new note"}
+            </button>
+            <button type="button" disabled={!!checking} onClick={() => void checkResults()} className="rounded-md border border-indigo-500 bg-indigo-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-indigo-700 disabled:opacity-60">
+              {checking || "Check results"}
+            </button>
+            {allIdeas.length > 0 && (
+              <button type="button" onClick={() => void copyResults()} className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-bold hover:bg-slate-50">
+                Copy results
+              </button>
+            )}
+            {copied && <span className="text-[11px] font-bold text-indigo-700">{copied}</span>}
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <button type="button" disabled={!!checking} onClick={() => void checkResults()} className="rounded-md border border-indigo-500 bg-indigo-600 px-3 py-1 font-bold text-white disabled:opacity-60">{checking || "↻ Fetch updated prices and check results"}</button>
-            {allIdeas.length > 0 && <button type="button" onClick={() => void copyResults()} className="rounded-md border border-slate-400 px-3 py-1 font-bold">Copy results to paste</button>}
-            {copied && <span className="font-bold text-indigo-700">{copied}</span>}
-          </div>
-          {error && <p role="alert" className="text-rose-700">{error}</p>}
-          {!latest && <p className="text-slate-500">No note yet. Press Run all, or make one from whatever is loaded now.</p>}
+          {error && <p role="alert" className="mb-2 text-rose-700">{error}</p>}
+          {!latest && <p className="mb-2 text-slate-500">No note yet. Press Run all, or make one from whatever is loaded now.</p>}
 
-          {allIdeas.length > 0 && (
-            <div className="flex flex-col gap-3 rounded-xl border border-slate-300 bg-slate-50 p-2">
-              <p className="text-sm font-bold">Trade tracking dashboard</p>
-              {allIdeas.some((t) => t.reversed) && tiles("Reversed ideas (you flipped the suggested side)", allIdeas.filter((t) => t.reversed), "text-violet-700")}
-              {tiles("All ideas, as if entered at the noted price", allIdeas, "text-slate-800")}
-              <div className="flex flex-col gap-1">
-                <p className="font-bold">By type (tap one to open its monitoring)</p>
-                {statsAll.map((x) => {
-                  const on = openGroup === x.g;
-                  return (
-                    <div key={x.g}>
-                      <button type="button" aria-expanded={on} onClick={() => setOpenGroup(on ? null : x.g)} className={`flex w-full flex-wrap items-center justify-between gap-1 rounded border px-2 py-1 text-left ${on ? "border-indigo-500 bg-white" : "border-slate-200 bg-white"}`}>
-                        <b>{x.g}</b>
-                        <span className="flex flex-wrap items-center gap-1">{badge(x.win, "win", "bg-emerald-100 text-emerald-900")}{badge(x.be, "break even", "bg-amber-100 text-amber-900")}{badge(x.lose, "lose", "bg-rose-100 text-rose-900")}{badge(x.open, "open", "bg-slate-200 text-slate-800")}</span>
-                      </button>
-                      {on && (
-                        <div className="mt-1 flex flex-col gap-1">
-                          {entries.filter((e) => groupOf(e.t) === x.g).map(({ n, t }) => (
-                            <Outcome
-                              key={t.id}
-                              t={t}
-                              runLabel={runTitle(n)}
-                              onChange={(patch) => updateIdea(n.id, t.id, patch)}
-                              onDelete={() => removeIdea(n.id, t.id)}
-                            />
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-                <p className="text-[11px] text-slate-500">Each press of the check button looks at every idea that is not finished. An idea only finishes when the TP is reached (WIN), the SL is reached (LOSE), or, after TP1, price returns to the break-even stop (BREAK EVEN). Until then it keeps being monitored. Ideas older than 10 days can no longer be checked. Use <b>Reverse</b> to monitor the opposite side with rebuilt entry / SL / TP1 / TP; use <b>Delete this idea</b> to drop one idea without deleting the whole run.</p>
-              </div>
+          {/* Latest run — always first and visually distinct */}
+          {latest && (
+            <div className={`mb-3 overflow-hidden rounded-lg border-2 ${openRun === latest.id ? "border-indigo-400" : "border-indigo-200"} bg-indigo-50/40`}>
+              <button
+                type="button"
+                aria-expanded={openRun === latest.id}
+                onClick={() => toggleRun(latest.id)}
+                className="flex w-full items-center gap-2 px-2.5 py-2 text-left"
+              >
+                <span className="rounded bg-indigo-600 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white">Latest</span>
+                <span className="min-w-0 flex-1">
+                  <span className="font-bold text-slate-900">{runTitle(latest)}</span>
+                  <span className={`ml-2 rounded px-1.5 py-0.5 text-[10px] font-bold ${leanTone(latest.lean)}`}>{latest.lean}</span>
+                </span>
+                <span className="flex flex-wrap items-center gap-1">
+                  {(() => {
+                    const x = tally(latest.ideas ?? []);
+                    return latest.ideas?.length
+                      ? <>{badge(x.win, "win", "bg-emerald-100 text-emerald-900")}{badge(x.be, "be", "bg-amber-100 text-amber-900")}{badge(x.lose, "lose", "bg-rose-100 text-rose-900")}{badge(x.open, "open", "bg-slate-200 text-slate-800")}</>
+                      : <span className="text-[11px] text-slate-500">no ideas</span>;
+                  })()}
+                </span>
+                <span className="ml-1 text-slate-500" aria-hidden>{openRun === latest.id ? "▲" : "▼"}</span>
+              </button>
+              {openRun === latest.id && renderRunBody(latest)}
             </div>
           )}
 
-          {notes.length > 0 && (
-            <div className="flex flex-col gap-1">
-              <div className="flex items-center justify-between">
-                <p className="font-bold">Runs ({notes.length}, newest first)</p>
-                <button type="button" onClick={() => save([])} className="font-bold text-rose-700 underline">Delete all</button>
-              </div>
-              {notes.map((n) => {
-                const x = tally(n.ideas ?? []);
-                const on = runOpen(n.id);
-                return (
-                  <div key={n.id} className={`rounded-lg border ${on ? "border-indigo-500" : "border-slate-200"}`}>
-                    <button type="button" aria-expanded={on} onClick={() => setOpenRun(on ? null : n.id)} className="flex w-full flex-wrap items-center justify-between gap-1 px-2 py-2 text-left">
-                      <span><b className="text-[13px]">{runTitle(n)}</b> <span className="text-slate-500">· leaning {n.lean}</span></span>
-                      <span className="flex flex-wrap items-center gap-1">
-                        {n.ideas?.length ? <>{badge(x.win, "win", "bg-emerald-100 text-emerald-900")}{badge(x.be, "break even", "bg-amber-100 text-amber-900")}{badge(x.lose, "lose", "bg-rose-100 text-rose-900")}{badge(x.open, "open", "bg-slate-200 text-slate-800")}</> : <span className="text-slate-500">no new ideas</span>}
-                        <span className="text-slate-500">{on ? "▲" : "▼"}</span>
-                      </span>
+          {/* Earlier runs — collapsed by default */}
+          {earlier.length > 0 && (
+            <div className="mb-3 rounded-lg border border-slate-200 bg-slate-50/80">
+              <button
+                type="button"
+                aria-expanded={earlierOpen}
+                onClick={() => { scrollLock.current = window.scrollY; setEarlierOpen(!earlierOpen); }}
+                className="flex w-full items-center justify-between px-2.5 py-2 text-left"
+              >
+                <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+                  Earlier runs <span className="font-normal normal-case text-slate-400">({earlier.length})</span>
+                </span>
+                <span className="flex items-center gap-2">
+                  {notes.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={(e) => { e.stopPropagation(); if (confirm("Delete all saved runs?")) save([]); }}
+                      className="text-[11px] font-bold text-rose-600 underline"
+                    >
+                      Delete all
                     </button>
-                    {on && (
-                      <div className="border-t border-slate-200 p-2">
-                        {results(n)}
-                        <details className="mt-2" open={n.id === latest?.id}>
-                          <summary className="cursor-pointer font-bold">Read the note</summary>
-                          <div className="mt-1"><Markdown text={n.text} /></div>
-                        </details>
-                        <button type="button" onClick={() => save(notes.filter((z) => z.id !== n.id))} className="mt-2 font-bold text-rose-700 underline">Delete this run</button>
+                  )}
+                  <span className="text-slate-400" aria-hidden>{earlierOpen ? "▲" : "▼"}</span>
+                </span>
+              </button>
+              {earlierOpen && (
+                <div className="flex flex-col gap-1 border-t border-slate-200 px-2 pb-2 pt-1">
+                  {earlier.map((n) => {
+                    const x = tally(n.ideas ?? []);
+                    const on = openRun === n.id;
+                    return (
+                      <div key={n.id} className={`overflow-hidden rounded-md border bg-white ${on ? "border-slate-400" : "border-slate-200"}`}>
+                        <button
+                          type="button"
+                          aria-expanded={on}
+                          onClick={() => toggleRun(n.id)}
+                          className="flex w-full items-center gap-2 px-2 py-1.5 text-left"
+                        >
+                          <span className="min-w-0 flex-1 truncate">
+                            <span className="font-semibold text-slate-800">{runTitle(n)}</span>
+                            <span className={`ml-1.5 rounded px-1 py-0.5 text-[10px] font-bold ${leanTone(n.lean)}`}>{n.lean}</span>
+                          </span>
+                          <span className="flex flex-wrap items-center gap-1">
+                            {n.ideas?.length
+                              ? <>{badge(x.win, "win", "bg-emerald-100 text-emerald-900")}{badge(x.lose, "lose", "bg-rose-100 text-rose-900")}{badge(x.open, "open", "bg-slate-100 text-slate-700")}</>
+                              : null}
+                          </span>
+                          <span className="text-slate-400" aria-hidden>{on ? "▲" : "▼"}</span>
+                        </button>
+                        {on && renderRunBody(n)}
                       </div>
-                    )}
-                  </div>
-                );
-              })}
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
-          <div className="rounded-md border border-amber-200 bg-amber-50 p-2 text-[11px] leading-snug text-amber-900">
-            <p><b>How to read this page.</b> Signals are based on completed candles, not the live price. The 15m, 1H and 4H labels can change only when their own or a related candle closes. Filters and 2x counts follow the 1H label.</p>
-            <p className="mt-1">Prices are live Bitget SPOT USDT last prices for your tracked coins. They are stored only in this browser (localStorage), not the database. Compare to the previous check for since-last-scan %, or use Bitget 24h %.</p>
-          </div>
-          <p className="text-[11px] text-slate-500">The note is written by fixed rules from your own data (market label, BTC moves, 15m breadth, BTC whale flow, coin labels, order book and calculator levels). It is not a prediction, and the thresholds are my own picks. Results assume you enter at the noted price and that the SL moves to break-even once TP1 is reached; they ignore fees and slippage and use the middle of each range. The last {MAX_NOTES} notes are kept in this browser.</p>
+
+          {/* Tracking dashboard — nested collapse so it does not dominate */}
+          {allIdeas.length > 0 && (
+            <div className="rounded-lg border border-slate-200">
+              <button
+                type="button"
+                aria-expanded={dashOpen}
+                onClick={() => { scrollLock.current = window.scrollY; setDashOpen(!dashOpen); }}
+                className="flex w-full items-center justify-between px-2.5 py-2 text-left"
+              >
+                <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+                  Tracking overview <span className="font-normal normal-case text-slate-400">({allIdeas.length} ideas)</span>
+                </span>
+                <span className="text-slate-400" aria-hidden>{dashOpen ? "▲" : "▼"}</span>
+              </button>
+              {dashOpen && (
+                <div className="flex flex-col gap-3 border-t border-slate-100 bg-slate-50/60 p-2">
+                  {allIdeas.some((t) => t.reversed) && tiles("Reversed ideas", allIdeas.filter((t) => t.reversed), "text-violet-700")}
+                  {tiles("All ideas", allIdeas, "text-slate-800")}
+                  <div className="flex flex-col gap-1">
+                    <p className="text-[11px] font-bold text-slate-600">By type</p>
+                    {statsAll.map((x) => {
+                      const on = openGroup === x.g;
+                      return (
+                        <div key={x.g}>
+                          <button
+                            type="button"
+                            aria-expanded={on}
+                            onClick={() => { scrollLock.current = window.scrollY; setOpenGroup(on ? null : x.g); }}
+                            className={`flex w-full flex-wrap items-center justify-between gap-1 rounded border px-2 py-1 text-left ${on ? "border-indigo-400 bg-white" : "border-slate-200 bg-white"}`}
+                          >
+                            <b className="text-[11px]">{x.g}</b>
+                            <span className="flex flex-wrap items-center gap-1">
+                              {badge(x.win, "win", "bg-emerald-100 text-emerald-900")}
+                              {badge(x.be, "be", "bg-amber-100 text-amber-900")}
+                              {badge(x.lose, "lose", "bg-rose-100 text-rose-900")}
+                              {badge(x.open, "open", "bg-slate-200 text-slate-800")}
+                            </span>
+                          </button>
+                          {on && (
+                            <div className="mt-1 flex flex-col gap-1">
+                              {entries.filter((e) => groupOf(e.t) === x.g).map(({ n, t }) => (
+                                <Outcome
+                                  key={t.id}
+                                  t={t}
+                                  runLabel={runTitle(n)}
+                                  onChange={(patch) => updateIdea(n.id, t.id, patch)}
+                                  onDelete={() => removeIdea(n.id, t.id)}
+                                />
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <p className="text-[10px] leading-snug text-slate-500">
+                    Check looks at unfinished ideas only. Finished = TP (WIN), SL (LOSE), or break-even stop after TP1. Older than 10 days cannot be checked. Use Reverse for the opposite side; Delete this idea to drop one without removing the run.
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
+
+          <p className="mt-3 text-[10px] leading-snug text-slate-400">
+            Rule-based note from your data only — not a prediction. Last {MAX_NOTES} runs kept in this browser.
+          </p>
         </div>
       )}
     </section>

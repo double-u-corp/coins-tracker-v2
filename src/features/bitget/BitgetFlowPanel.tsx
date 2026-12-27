@@ -228,12 +228,32 @@ export default function BitgetFlowPanel({ coins, autoRun, onAutoDone }: { coins:
   const coinTotal = sumCells(history.flatMap((h) => h.cells));
 
   return (
-    <section className="rounded-xl border border-slate-300 bg-white p-3 text-xs text-slate-800">
-      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="w-full rounded-md border border-indigo-500 bg-indigo-600 px-3 py-2 font-bold text-white sm:w-auto">
-        {open ? "Hide" : "Show"} buyers vs sellers, last 7 days, every 15 minutes
-      </button>
+    <section className="rounded-xl border border-slate-200 bg-white text-xs text-slate-800 shadow-sm">
+      <div className="flex items-center gap-2 px-3 py-2">
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-sm font-bold text-slate-900">Buyers vs sellers</h2>
+            {flow ? (
+              <span className="truncate text-[11px] text-slate-500">
+                {Object.keys(flow.coins).length} coins · {Math.round((flow.hours / 24) * 10) / 10}d · {new Date(flow.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
+              </span>
+            ) : (
+              <span className="text-[11px] text-slate-400">7 days · 15m bars</span>
+            )}
+          </div>
+        </div>
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-label={open ? "Collapse buyers vs sellers" : "Expand buyers vs sellers"}
+          onClick={() => setOpen(!open)}
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
+        >
+          <span className="text-sm leading-none" aria-hidden>{open ? "▲" : "▼"}</span>
+        </button>
+      </div>
       {open && (
-        <div className="mt-3 flex flex-col gap-2">
+        <div className="flex flex-col gap-2 border-t border-slate-100 px-3 pb-3 pt-2">
           <div className="flex flex-wrap items-center gap-2">
             <button type="button" disabled={!!status} onClick={() => void run()} className="rounded-md border border-slate-400 px-3 py-1 font-bold disabled:opacity-50">
               {status || (flow ? "↻ Update" : "Load data")}

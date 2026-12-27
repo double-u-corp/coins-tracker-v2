@@ -42,7 +42,14 @@ export type HammerIdea = {
 export type Tracked = {
   id: string; name: string; symbol: string; kind: "lean" | "hammer"; group: string; side: "LONG" | "SHORT";
   entry: number; sl: number; tp1: number; tp: number; be: number; at: number;
-  confirmed: boolean | null; // hammer ideas only: was price already past the confirm level when the note was made
+  /** Hammer only: null = lean idea; false = still watching for confirm close; true = confirmed, levels are live. */
+  confirmed: boolean | null;
+  /** Hammer confirm level (next TF candle must close beyond this). */
+  trigger?: number;
+  /** Pattern timeframe length in ms (1H = 36e5, 4H = 144e5). */
+  tfMs?: number;
+  /** Open time of the pattern candle (confirm candles must start after this bar closes). */
+  patternTs?: number;
 };
 export type Summary = { lean: "bullish" | "bearish" | "mixed"; score: number; reasons: string[]; ideas: Idea[]; hammers: HammerIdea[]; tracked: Tracked[]; skipped: string[]; text: string };
 
@@ -87,13 +94,13 @@ function hammerWatch(i: SummaryInput, now: number): { found: HammerIdea[]; noTre
       if (!(range > 0)) continue;
       const body = Math.abs(k.close - k.open);
       const upper = k.high - Math.max(k.open, k.close), lower = Math.min(k.open, k.close) - k.low;
-      if (body / range < 0.05 || body / range > 0.4) continue; // a visible but small body (a flat body would be a doji)
+      if (body / range < 0.05 || body / range > 0.3) continue; // visible small body (not a doji, not a large body)
       const shape = lower >= 2 * body && lower >= 0.55 * range && upper <= 0.2 * range ? "lower"
         : upper >= 2 * body && upper >= 0.55 * range && lower <= 0.2 * range ? "upper" : null;
       if (!shape) continue;
       const wick = shape === "lower" ? lower : upper;
       const wickAtr = wick / atr;
-      if (wickAtr < 0.6) continue; // and big next to a normal candle of this size for this coin
+      if (wickAtr < 1.0) continue; // rejection wick at least 1x a normal bar of this TF
       const atrPct = (atr / k.close) * 100;
       const trend = rise == null ? "flat" : rise >= atrPct ? "up" : rise <= -atrPct ? "down" : "flat";
       if (trend === "flat") { noTrend.push(`${c.name} ${tf} (long ${shape} wick)`); continue; }
@@ -101,8 +108,15 @@ function hammerWatch(i: SummaryInput, now: number): { found: HammerIdea[]; noTre
       const side = trend === "down" ? "LONG" : "SHORT"; // after a fall both point up, after a rise both point down
       const trigger = side === "LONG" ? k.high : k.low;
       if (monitored.has(`${c.name}|${side}`)) continue; // already being monitored in the same direction, so it is not suggested again
-      // The order book must not lean against the direction we would suggest
-      if (c.book && (side === "LONG" ? c.book.bidsPct : 100 - c.book.bidsPct) < 50) { skipped.push(`${c.name} ${tf} ${pattern} (order book ${c.book.bidsPct.toFixed(0)}% bids)`); continue; }
+      // Book must not lean against; when fills exist they must also support the side
+      if (c.book) {
+        const bookMine = side === "LONG" ? c.book.bidsPct : 100 - c.book.bidsPct;
+        if (bookMine < 50) { skipped.push(`${c.name} ${tf} ${pattern} (order book ${c.book.bidsPct.toFixed(0)}% bids)`); continue; }
+        if (c.book.fillsBuyPct != null) {
+          const fillMine = side === "LONG" ? c.book.fillsBuyPct : 100 - c.book.fillsBuyPct;
+          if (fillMine < 52) { skipped.push(`${c.name} ${tf} ${pattern} (recent trades ${c.book.fillsBuyPct.toFixed(0)}% buys)`); continue; }
+        }
+      }
       const plan = planTrade({ budgetUsdt: BUDGET_USDT, leverage: i.leverage, entry: c.price, dir: side, atr, candle: k, mode: i.mode });
       if (!plan.ok) continue;
       found.push({
@@ -136,12 +150,24 @@ export function buildSummary(i: SummaryInput): Summary {
   checks.push({ name: "BTC whale flow, 15m and 1H average (needs 5% or more)", detail: w == null ? "no data" : `net ${w >= 0 ? "buying" : "selling"} ${Math.abs(w).toFixed(1)}%`, pts: w == null ? 0 : w > 5 ? 1 : w < -5 ? -1 : 0 });
   const score = checks.reduce((t, c) => t + c.pts, 0);
   const reasons = checks.filter((c) => c.pts !== 0).map((c) => `${c.name}: ${c.detail}`);
-  const lean = score >= 3 ? "bullish" : score <= -3 ? "bearish" : "mixed";
+  // Need ±3, and when whale data is missing require BTC 15m+1H agreement for a non-mixed lean
+  const btcAgree = (d15 === "Bullish" && d1h === "Bullish") || (d15 === "Bearish" && d1h === "Bearish");
+  const whaleMissing = w == null;
+  let lean: "bullish" | "bearish" | "mixed" = score >= 3 ? "bullish" : score <= -3 ? "bearish" : "mixed";
+  if (lean !== "mixed" && whaleMissing && !btcAgree) lean = "mixed";
+  if (lean !== "mixed" && Math.abs(score) < 4 && whaleMissing) lean = "mixed"; // stricter when whale is absent
   const side = lean === "bullish" ? "LONG" : "SHORT";
+  const btcAgainst = lean === "bullish" ? d15 === "Bearish" || d1h === "Bearish" : lean === "bearish" ? d15 === "Bullish" || d1h === "Bullish" : false;
 
   const { found: hammers, noTrend, skipped: patternSkipped } = hammerWatch(i, now);
   const ideas: Idea[] = [];
   const skipped: string[] = [];
+  // Recent losses: do not re-offer the same coin+side for 6 hours after a finished LOSE
+  const recentLose = new Set(
+    (i.active ?? [])
+      .filter((a) => a.status === "LOSE" && now - a.at < 6 * 36e5)
+      .map((a) => `${a.name}|${a.side}`)
+  );
   if (lean !== "mixed") {
     const other = side === "LONG" ? "SHORT" : "LONG";
     const rank = (l: string) => (l === side ? 2 : l === `MONITOR ${side}` ? 1 : 0);
@@ -150,16 +176,24 @@ export function buildSummary(i: SummaryInput): Summary {
     const scored: (Idea & { pts: number })[] = [];
     for (const c of i.coins) {
       if (c.price == null || !c.labels.m15) continue;
-      if ((i.active ?? []).some((a) => a.name === c.name && a.side === side)) continue; // already being monitored, so not suggested again
+      if ((i.active ?? []).some((a) => a.name === c.name && a.side === side && a.status !== "LOSE" && a.status !== "WIN" && a.status !== "BREAK EVEN")) continue;
+      if (recentLose.has(`${c.name}|${side}`)) { skipped.push(`${c.name}: lost on this side within 6 hours`); continue; }
       if (opposed(c.labels.m15) || opposed(c.labels.h1)) continue;
       // A big rejection wick that points the other way just printed on this coin
       const rejected = hammers.find((w) => w.name === c.name && w.side !== side);
       if (rejected) { skipped.push(`${c.name}: a ${rejected.pattern} just formed on ${rejected.tf}, which points the other way`); continue; }
       if (c.rsi1h != null && ((side === "LONG" && c.rsi1h >= 70) || (side === "SHORT" && c.rsi1h <= 30))) { skipped.push(`${c.name}: 1H RSI ${c.rsi1h.toFixed(0)} is already stretched`); continue; }
+      const tr = c.trend1h ?? null;
+      if (tr) {
+        const sameWay = (side === "LONG") === (tr.side === "bullish");
+        // Skip late entries in the same direction — small-profit targets rarely work there
+        if (sameWay && tr.stage === "LATE") { skipped.push(`${c.name}: 1H move is already LATE (${tr.short})`); continue; }
+      }
+      // Prefer coins with a fresh book; skip when book data is absent (soft: still allow tier 1 with a warn if none have books)
       const momentum = c.hourPct == null ? 0 : side === "LONG" ? c.hourPct : -c.hourPct;
       const labelPts = rank(c.labels.m15) + rank(c.labels.h1);
       // Tier 1: labels agree. Tier 2: no label yet but the indicators agree or price is moving that way. Tier 3: nothing against it.
-      const tier: 1 | 2 | 3 = labelPts > 0 ? 1 : c.dir1h === aligned || c.dir15 === aligned || momentum >= 0.3 ? 2 : 3;
+      let tier: 1 | 2 | 3 = labelPts > 0 ? 1 : c.dir1h === aligned || c.dir15 === aligned || momentum >= 0.3 ? 2 : 3;
       let pts = tier === 1 ? labelPts + (rank(c.labels.h4) > 0 ? 1 : 0) : momentum;
       const why = tier === 1 ? [`15m ${c.labels.m15}, 1H ${c.labels.h1 || "n/a"}, 4H ${c.labels.h4 || "n/a"}`] : [`no confirmed label yet (15m ${c.labels.m15}, 1H ${c.labels.h1 || "n/a"}); last hour ${c.hourPct == null ? "n/a" : sign(c.hourPct)}`];
       const warn: string[] = [];
@@ -170,19 +204,26 @@ export function buildSummary(i: SummaryInput): Summary {
         why.push(`order book ${c.book.bidsPct.toFixed(0)}% bids`);
         if (c.book.fillsBuyPct != null) {
           const f = side === "LONG" ? c.book.fillsBuyPct : 100 - c.book.fillsBuyPct;
+          if (f < 52) { skipped.push(`${c.name}: recent trades lean the other way (${c.book.fillsBuyPct.toFixed(0)}% buys)`); continue; }
           if (f >= 55) pts += 1;
           why.push(`recent trades ${c.book.fillsBuyPct.toFixed(0)}% buys`);
         }
       } else warn.push("no fresh order book data");
-      const tr = c.trend1h ?? null;
+      // BTC against the lean: only keep strong (tier 1) ideas with book support
+      if (btcAgainst) {
+        if (tier > 1 || !c.book) { skipped.push(`${c.name}: BTC short-term direction is against this lean`); continue; }
+        warn.push("BTC 15m/1H is against the market lean — tighter risk");
+        pts -= 1;
+      }
       if (tr) {
         const sameWay = (side === "LONG") === (tr.side === "bullish");
-        if (sameWay && tr.stage === "LATE") warn.push("the 1H move in this direction is already extended, so this would be a late entry");
         if (!sameWay) warn.push("this goes against the 1H momentum");
       }
       if (c.flaggedConfirmed) warn.push("flagged for an abnormal move, check the catalyst panel first");
       const plan = planTrade({ budgetUsdt: BUDGET_USDT, leverage: i.leverage, entry: c.price, dir: side, atr: c.atr1h, candle: c.candle, mode: i.mode });
       if (!plan.ok) { skipped.push(`${c.name}: ${plan.error}`); continue; }
+      // Prefer fresh book: demote tier when book is missing
+      if (!c.book && tier === 1) tier = 2;
       scored.push({ name: c.name, side, tier, why, warn, trend: tr?.short ?? null, plan, pts });
     }
     // Best tier first, so a weaker match only fills the list when fewer than three coins pass the strict checks
@@ -239,7 +280,7 @@ export function buildSummary(i: SummaryInput): Summary {
     }
 
     md.push("## Candle patterns: 1H and 4H");
-    md.push("The name depends on what came before the candle. After a fall, the **hammer** and the **inverted hammer** point up, so they are **LONG** ideas. After a rise, the **hanging man** and the **shooting star** point down, so they are **SHORT** ideas. A hammer and a hanging man have a small body at the top and a long lower wick. An inverted hammer and a shooting star have a small body at the bottom and a long upper wick. They are listed as soon as the candle closes, before any confirmation, and the app only checks the current price, not the close of the next candle. Do not enter before the next candle closes past the confirm level.");
+    md.push("The name depends on what came before the candle. After a fall, the **hammer** and the **inverted hammer** point up, so they are **LONG** ideas. After a rise, the **hanging man** and the **shooting star** point down, so they are **SHORT** ideas. A hammer and a hanging man have a small body at the top and a long lower wick. An inverted hammer and a shooting star have a small body at the bottom and a long upper wick. Patterns start as **WATCH only** — press **Check results** to see if a later candle of that timeframe has closed past the confirm level. Only then is the idea ready to enter and tracked for SL / TP.");
     const group = (title: string, list: HammerIdea[]) => {
       md.push(`**${title}**`);
       if (!list.length) { md.push("None right now."); return; }
@@ -252,8 +293,9 @@ export function buildSummary(i: SummaryInput): Summary {
           ...(w.trendAge ? [`- **Trend age (${w.tf}):** ${w.trendAge}`] : []),
           `- **Shape:** body ${w.bodyPct.toFixed(0)}% of the candle, ${w.shape} wick ${w.wickPct.toFixed(0)}% (${w.wickAtr.toFixed(1)}x a normal ${w.tf} candle for this coin), other wick ${w.otherWickPct.toFixed(0)}%, ${w.trend === "down" ? "after a fall" : "after a rise"}`,
           `- **Order book:** ${w.book ? `${w.book.bidsPct.toFixed(0)}% bids${w.book.fillsBuyPct != null ? `, recent trades ${w.book.fillsBuyPct.toFixed(0)}% buys` : ""}, not against this ${w.side}` : "no fresh order book data, so it was not checked"}`,
-          `- **Status:** ${w.triggered ? "price is already past the confirm level, so it may be confirmed but late" : "WATCH only, not confirmed yet"}`,
-          `- **Confirm level:** the next ${w.tf} candle closing ${w.side === "LONG" ? "above" : "below"} ${px(w.trigger)} (price now ${px(w.price)})`,
+          `- **Status:** ${w.triggered ? "price is already past the confirm level (may confirm on the next close — still WATCH until Check results)" : "WATCH only — waiting for a later " + w.tf + " close past the confirm level"}`,
+          `- **Confirm level:** a later ${w.tf} candle closing ${w.side === "LONG" ? "above" : "below"} ${px(w.trigger)} (price now ${px(w.price)})`,
+          `- **Plan (armed after confirm):**`,
           ...planLines(w.plan, w.price, i.leverage, i.mode),
         );
       });
@@ -269,19 +311,25 @@ export function buildSummary(i: SummaryInput): Summary {
       md.push("## Data used");
       md.push(...i.sources.map((x) => `- ${x.name}: loaded ${t(x.at)}, ${x.fresh ? "**fresh**" : x.used ? "**old**, still used" : "**old, not used**"}`));
     }
-    md.push("## Reminder", "Stick to the calculated levels only: SL beyond the last 1H wick or 1.5x the coin's average hourly range (whichever is farther), TP1 at the wick tip or the same distance as the SL, TP at about 1.25x the SL distance (small-profit target). Do not chase a coin that already moved past its entry. No rushing. This is a rule-based note, not a prediction or advice.");
+    md.push("## Reminder", "Stick to the calculated levels only: SL beyond the last 1H wick or 1.5x the coin's average hourly range (whichever is farther), TP1 about 0.75x the SL distance (or a nearby wick tip), TP about 1.25x the SL distance (small-profit target). Hammer patterns stay on WATCH until Check results confirms a close past the trigger. Do not chase. This is a rule-based note, not a prediction or advice.");
   }
   const mid = (r: Range) => (r.lo + r.hi) / 2;
   const at = i.priceAt ?? now;
   const find = (name: string) => i.coins.find((c) => c.name === name)!;
+  const tfMsOf = (tf: "1H" | "4H") => (tf === "1H" ? 36e5 : 144e5);
   const tracked: Tracked[] = [
     ...ideas.map((d): Tracked => ({
       id: `${at}-${d.name}-lean`, name: d.name, symbol: find(d.name).symbol, kind: "lean", group: `lean, ${d.tier === 1 ? "strong" : d.tier === 2 ? "weaker" : "weakest"} match`, side: d.side,
       entry: find(d.name).price!, sl: mid(d.plan.sl), tp1: mid(d.plan.tp1), tp: mid(d.plan.tp), be: d.plan.breakEven, at, confirmed: null,
     })),
+    // Hammers start as WATCH (confirmed: false). Check results flips them to confirmed when a later TF candle closes past the trigger.
     ...[...hammers.filter((w) => w.side === "LONG").slice(0, 3), ...hammers.filter((w) => w.side === "SHORT").slice(0, 3)].map((w): Tracked => ({
       id: `${at}-${w.name}-${w.tf}-hammer`, name: w.name, symbol: find(w.name).symbol, kind: "hammer", group: `${w.pattern} on ${w.tf}`, side: w.side,
-      entry: w.price, sl: mid(w.plan.sl), tp1: mid(w.plan.tp1), tp: mid(w.plan.tp), be: w.plan.breakEven, at, confirmed: w.triggered,
+      entry: w.price, sl: mid(w.plan.sl), tp1: mid(w.plan.tp1), tp: mid(w.plan.tp), be: w.plan.breakEven, at,
+      confirmed: false,
+      trigger: w.trigger,
+      tfMs: tfMsOf(w.tf),
+      patternTs: w.openTs,
     })),
   ];
   return { lean, score, reasons, ideas, hammers, tracked, skipped, text: md.join("\n") };

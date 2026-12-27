@@ -54,7 +54,7 @@ export function planTrade(i: PlanInput): PlanResult {
     }
   } else return err("No price range for this coin yet. Fetch prices and signals and pick the coin, or enter your own SL.");
 
-  // Final TP aims for a modest ~1.25R so the target is more often reachable (small-profit mode).
+  // Small-profit mode: TP1 early (~0.75R), final TP ~1.25R with a gap so BE-after-TP1 still has room.
   let reward = 1.25 * risk, rewardSpread = spread;
   if (i.tp != null && !Number.isNaN(i.tp)) {
     if (!(i.tp > 0) || (i.tp - E) * g <= 0) return err(`Your TP must be ${g > 0 ? "above" : "below"} the entry for a ${i.dir}.`);
@@ -68,11 +68,15 @@ export function planTrade(i: PlanInput): PlanResult {
     return { lo: Math.min(a, b), hi: Math.max(a, b) };
   };
   const money = (d: number, s: number): Range => ({ lo: coins * d * (1 - s), hi: coins * d * (1 + s) });
-  // TP1: the wick tip of the last candle in the profit direction when it is a sensible distance away, otherwise 1R
-  let tp1Dist = risk, tp1Basis: "1R" | "wick" = "1R";
+  // TP1 defaults to 0.75R; wick tip only when it sits between ~0.5R and ~0.9R (always below final TP)
+  let tp1Dist = 0.75 * risk, tp1Basis: "1R" | "wick" = "1R";
   if (i.candle && i.candle.high > i.candle.low) {
     const tipDist = g > 0 ? i.candle.high - E : E - i.candle.low;
-    if (tipDist >= 0.6 * risk && tipDist <= 1.6 * risk) { tp1Dist = tipDist; tp1Basis = "wick"; }
+    if (tipDist >= 0.5 * risk && tipDist <= 0.9 * risk) { tp1Dist = tipDist; tp1Basis = "wick"; }
+  }
+  // Keep a minimum gap between TP1 and TP when levels are suggested (not manual TP)
+  if (i.tp == null || Number.isNaN(i.tp)) {
+    reward = Math.max(reward, tp1Dist + 0.35 * risk);
   }
   const sl = band(risk, spread, -1);
   if (sl.lo <= 0) return err("The suggested SL would be below zero. Enter your own SL.");
