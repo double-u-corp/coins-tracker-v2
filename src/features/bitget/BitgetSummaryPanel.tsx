@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { buildSummary, type ActiveIdea, type CoinSnap, type Source, type Tracked } from "@/lib/runSummary";
-import { BREAK_EVEN_FEE } from "@/lib/positionSize";
+import { BREAK_EVEN_FEE, BUDGET_USDT, planTrade } from "@/lib/positionSize";
 import { checkLevels, simulateIdea, type Sim } from "@/lib/trackIdea";
 import { buildTrendSection, trendLine, type TrendShort } from "@/lib/trendAge";
 import { labelOf, type SignalResult } from "./BitgetCardSignal";
@@ -36,6 +36,83 @@ const isFinal = (r?: Result) => !!r && r.status !== "OPEN" && !r.running;
 const isWatch = (t: TrackedIdea) => t.kind === "hammer" && t.confirmed === false;
 const isArmed = (t: TrackedIdea) => t.kind !== "hammer" || t.confirmed === true;
 const groupOf = (t: TrackedIdea) => (t.kind === "hammer" ? `${t.group} (${t.confirmed ? "confirmed" : "watch"})` : t.group);
+
+/** Live 1H structure for a coin — used to offer entry presets and rebuild SL / TP from S/R. */
+type EntryCtx = {
+  price: number | null;
+  support: number | null;
+  resistance: number | null;
+  sma20: number | null;
+  atr: number | null;
+  candle: { high: number; low: number } | null;
+  leverage: number;
+  mode: "isolated" | "cross";
+};
+
+type EntryPreset = { id: string; label: string; price: number };
+
+function mid(lo: number, hi: number) {
+  return (lo + hi) / 2;
+}
+
+/** Rebuild SL / TP1 / TP for a new entry using ATR plan, then anchor to 1H support / resistance when they sit on the correct side. */
+function levelsForEntry(entry: number, side: "LONG" | "SHORT", ctx: EntryCtx | null | undefined): { entry: number; sl: number; tp1: number; tp: number; be: number; note: string } | { error: string } {
+  const g = side === "LONG" ? 1 : -1;
+  const plan = planTrade({
+    budgetUsdt: BUDGET_USDT,
+    leverage: ctx?.leverage ?? 20,
+    entry,
+    dir: side,
+    atr: ctx?.atr,
+    candle: ctx?.candle,
+    mode: ctx?.mode ?? "isolated",
+  });
+  if (!plan.ok) return { error: plan.error };
+  let sl = mid(plan.sl.lo, plan.sl.hi);
+  let tp1 = mid(plan.tp1.lo, plan.tp1.hi);
+  let tp = mid(plan.tp.lo, plan.tp.hi);
+  const bits: string[] = ["ATR plan"];
+  if (side === "LONG") {
+    if (ctx?.support != null && ctx.support < entry && ctx.support > 0) {
+      sl = ctx.support * (1 - 0.001);
+      bits.push("SL just under 1H support");
+    }
+    if (ctx?.resistance != null && ctx.resistance > entry) {
+      tp = ctx.resistance;
+      tp1 = entry + 0.75 * (tp - entry);
+      bits.push("TP at 1H resistance, TP1 75% of the way");
+    }
+  } else {
+    if (ctx?.resistance != null && ctx.resistance > entry) {
+      sl = ctx.resistance * (1 + 0.001);
+      bits.push("SL just above 1H resistance");
+    }
+    if (ctx?.support != null && ctx.support < entry && ctx.support > 0) {
+      tp = ctx.support;
+      tp1 = entry - 0.75 * (entry - tp);
+      bits.push("TP at 1H support, TP1 75% of the way");
+    }
+  }
+  // Keep geometry valid
+  if ((entry - sl) * g <= 0) return { error: `SL must be ${side === "LONG" ? "below" : "above"} entry.` };
+  if ((tp - entry) * g <= 0) return { error: `TP must be ${side === "LONG" ? "above" : "below"} entry.` };
+  if ((tp1 - entry) * g <= 0) tp1 = entry + g * Math.abs(entry - sl) * 0.75;
+  if (Math.abs(tp1 - entry) >= Math.abs(tp - entry)) tp1 = entry + g * Math.abs(tp - entry) * 0.75;
+  const be = entry * (1 + g * BREAK_EVEN_FEE);
+  return { entry, sl, tp1, tp, be, note: bits.join(" · ") };
+}
+
+/** Whether a limit-style entry is already fillable given the last checked price. */
+function entryFillStatus(side: "LONG" | "SHORT", entry: number, price: number | null | undefined): { filled: boolean; text: string } {
+  if (price == null || !Number.isFinite(price)) return { filled: false, text: "No checked price yet — press Check results to see if this entry is already filled." };
+  if (side === "LONG") {
+    // Limit buy fills when price trades at or below entry
+    if (price <= entry) return { filled: true, text: `Entry likely filled: last checked price ${px(price)} is at or below entry ${px(entry)}.` };
+    return { filled: false, text: `Entry not filled yet: last checked price ${px(price)} is still above entry ${px(entry)} (waiting for a dip).` };
+  }
+  if (price >= entry) return { filled: true, text: `Entry likely filled: last checked price ${px(price)} is at or above entry ${px(entry)}.` };
+  return { filled: false, text: `Entry not filled yet: last checked price ${px(price)} is still below entry ${px(entry)} (waiting for a bounce up into the short).` };
+}
 
 const toInput = (ms: number) => {
   const d = new Date(ms - new Date(ms).getTimezoneOffset() * 60_000);
@@ -73,10 +150,12 @@ function reverseLevels(t: TrackedIdea): Partial<TrackedIdea> {
 }
 
 /** One suggested trade, how it turned out, and a form to put in your real entry, SL, TP1, TP and time. */
-function Outcome({ t, onChange, onDelete, runLabel }: { t: TrackedIdea; onChange: (patch: Partial<TrackedIdea>) => void; onDelete?: () => void; runLabel?: string }) {
+function Outcome({ t, onChange, onDelete, runLabel, ctx }: { t: TrackedIdea; onChange: (patch: Partial<TrackedIdea>) => void; onDelete?: () => void; runLabel?: string; ctx?: EntryCtx | null }) {
   const r = t.result;
   const [editing, setEditing] = useState(false);
   const [err, setErr] = useState("");
+  const [planNote, setPlanNote] = useState("");
+  const [presetId, setPresetId] = useState("custom");
   const [f, setF] = useState({ entry: "", sl: "", tp1: "", tp: "", at: "" });
   const watching = isWatch(t);
   const beLive = !!r && r.status === "BREAK EVEN" && !!r.running; // TP1 hit, SL moved to BE, still open
@@ -113,8 +192,49 @@ function Outcome({ t, onChange, onDelete, runLabel }: { t: TrackedIdea; onChange
   const open = () => {
     setF({ entry: String(t.entry), sl: String(t.sl), tp1: String(t.tp1), tp: String(t.tp), at: toInput(t.at) });
     setErr("");
+    setPlanNote("");
+    setPresetId("suggested");
     setEditing(true);
   };
+
+  const presets: EntryPreset[] = (() => {
+    const list: EntryPreset[] = [{ id: "suggested", label: `Suggested ${px(t.entry)}`, price: t.entry }];
+    const add = (id: string, label: string, price: number | null | undefined) => {
+      if (price == null || !(price > 0) || list.some((x) => Math.abs(x.price - price) / price < 1e-6)) return;
+      list.push({ id, label: `${label} ${px(price)}`, price });
+    };
+    add("last", "Last price", ctx?.price ?? r?.price ?? null);
+    add("support", "1H support", ctx?.support);
+    add("resistance", "1H resistance", ctx?.resistance);
+    add("sma20", "1H SMA20", ctx?.sma20);
+    if (ctx?.support != null && ctx?.resistance != null && ctx.resistance > ctx.support) {
+      add("mid", "Mid S/R", mid(ctx.support, ctx.resistance));
+    }
+    return list;
+  })();
+
+  const applyEntry = (price: number, id: string) => {
+    setPresetId(id);
+    const built = levelsForEntry(price, t.side, ctx);
+    if ("error" in built) {
+      setErr(built.error);
+      setF((prev) => ({ ...prev, entry: String(price) }));
+      setPlanNote("");
+      return;
+    }
+    setErr("");
+    setPlanNote(built.note);
+    setF((prev) => ({
+      ...prev,
+      entry: String(built.entry),
+      sl: String(Number(built.sl.toPrecision(8))),
+      tp1: String(Number(built.tp1.toPrecision(8))),
+      tp: String(Number(built.tp.toPrecision(8))),
+    }));
+  };
+
+  const fillCheck = entryFillStatus(t.side, Number(f.entry) || t.entry, r?.price ?? ctx?.price ?? null);
+
   const save = () => {
     const lv = { side: t.side, entry: Number(f.entry), sl: Number(f.sl), tp1: Number(f.tp1), tp: Number(f.tp), be: 0 };
     const bad = checkLevels(lv);
@@ -122,12 +242,35 @@ function Outcome({ t, onChange, onDelete, runLabel }: { t: TrackedIdea; onChange
     const at = f.at ? new Date(f.at).getTime() : t.at;
     if (!(at > 0) || at > Date.now()) return setErr("The entry time cannot be in the future.");
     const g = t.side === "LONG" ? 1 : -1;
-    onChange({ entry: lv.entry, sl: lv.sl, tp1: lv.tp1, tp: lv.tp, be: lv.entry * (1 + g * BREAK_EVEN_FEE), at, edited: true, orig: t.orig ?? { entry: t.entry, sl: t.sl, tp1: t.tp1, tp: t.tp, be: t.be, at: t.at }, result: undefined });
+    onChange({
+      entry: lv.entry,
+      sl: lv.sl,
+      tp1: lv.tp1,
+      tp: lv.tp,
+      be: lv.entry * (1 + g * BREAK_EVEN_FEE),
+      at,
+      edited: true,
+      orig: t.orig ?? { entry: t.entry, sl: t.sl, tp1: t.tp1, tp: t.tp, be: t.be, at: t.at },
+      result: undefined,
+      watchNote: fillCheck.filled ? `Entry preset saved — ${fillCheck.text}` : undefined,
+    });
     setEditing(false);
   };
   const box = "w-full rounded border border-slate-300 px-1 py-0.5";
   const field = (name: "entry" | "sl" | "tp1" | "tp", text: string) => (
-    <label className="flex flex-col">{text}<input type="number" inputMode="decimal" value={f[name]} onChange={(e) => setF({ ...f, [name]: e.target.value })} className={box} /></label>
+    <label className="flex flex-col">
+      {text}
+      <input
+        type="number"
+        inputMode="decimal"
+        value={f[name]}
+        onChange={(e) => {
+          setPresetId("custom");
+          setF({ ...f, [name]: e.target.value });
+        }}
+        className={box}
+      />
+    </label>
   );
 
   return (
@@ -186,9 +329,71 @@ function Outcome({ t, onChange, onDelete, runLabel }: { t: TrackedIdea; onChange
       </div>
       {editing && (
         <div className="mt-2 grid gap-2 rounded border border-slate-300 bg-white p-2">
-          <div className="grid grid-cols-2 gap-2">{field("entry", "Entry price")}{field("sl", "SL")}{field("tp1", "TP1")}{field("tp", "TP")}</div>
+          <label className="flex flex-col font-bold">
+            Entry preset
+            <select
+              value={presetId}
+              onChange={(e) => {
+                const id = e.target.value;
+                if (id === "custom") { setPresetId("custom"); return; }
+                const p = presets.find((x) => x.id === id);
+                if (p) applyEntry(p.price, p.id);
+              }}
+              className={box}
+            >
+              {presets.map((p) => (
+                <option key={p.id} value={p.id}>{p.label}</option>
+              ))}
+              <option value="custom">Custom (type below)</option>
+            </select>
+          </label>
+          <div className="grid grid-cols-2 gap-2">
+            <label className="flex flex-col">
+              Entry price
+              <input
+                type="number"
+                inputMode="decimal"
+                value={f.entry}
+                onChange={(e) => {
+                  setPresetId("custom");
+                  const v = e.target.value;
+                  setF({ ...f, entry: v });
+                  const n = Number(v);
+                  if (n > 0) {
+                    const built = levelsForEntry(n, t.side, ctx);
+                    if (!("error" in built)) {
+                      setPlanNote(built.note);
+                      setF({
+                        entry: v,
+                        sl: String(Number(built.sl.toPrecision(8))),
+                        tp1: String(Number(built.tp1.toPrecision(8))),
+                        tp: String(Number(built.tp.toPrecision(8))),
+                        at: f.at,
+                      });
+                      setErr("");
+                    }
+                  }
+                }}
+                className={box}
+              />
+            </label>
+            {field("sl", "SL")}
+            {field("tp1", "TP1")}
+            {field("tp", "TP")}
+          </div>
+          {planNote && <p className="text-[10px] text-indigo-800">Levels: {planNote}</p>}
+          <p className={`text-[11px] font-bold ${fillCheck.filled ? "text-emerald-800" : "text-amber-800"}`}>{fillCheck.text}</p>
+          {ctx && (
+            <p className="text-[10px] text-slate-500">
+              1H structure
+              {ctx.support != null ? ` · support ${px(ctx.support)}` : ""}
+              {ctx.resistance != null ? ` · resistance ${px(ctx.resistance)}` : ""}
+              {ctx.sma20 != null ? ` · SMA20 ${px(ctx.sma20)}` : ""}
+              {ctx.price != null ? ` · last ${px(ctx.price)}` : ""}
+            </p>
+          )}
           <label className="flex flex-col">Entry time (your time)<input type="datetime-local" value={f.at} onChange={(e) => setF({ ...f, at: e.target.value })} className={box} /></label>
-          <p className="text-[10px] text-slate-500">Checking starts from this time. The break-even stop is set just beyond your entry to cover fees. Saving clears the old result, so press the check button again.</p>
+          <p className="text-[10px] text-slate-500">Picking a preset rebuilds SL / TP1 / TP from ATR and anchors to 1H support / resistance when possible. Checking starts from the entry time. Saving clears the old result — press Check results again.</p>
           {err && <p role="alert" className="text-rose-700">{err}</p>}
           <div className="flex gap-2">
             <button type="button" onClick={save} className="rounded-md bg-indigo-600 px-3 py-1 font-bold text-white">Save levels</button>
@@ -548,6 +753,25 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
     setOpenRun((cur) => (cur === id ? null : id));
   };
 
+  // 1H structure per coin name for entry presets / SL-TP rebuild in Edit levels
+  const sizeSaved = read<{ lev?: string; custom?: string; mode?: string }>("bitget-size-v1");
+  const levDefault = sizeSaved?.lev === "custom" ? Number(sizeSaved.custom) || 20 : Number(sizeSaved?.lev) || 20;
+  const modeDefault: "isolated" | "cross" = sizeSaved?.mode === "cross" ? "cross" : "isolated";
+  const entryCtxByName = new Map<string, EntryCtx>();
+  for (const row of rows) {
+    const h1 = signals[row.symbol]?.timeframes?.["1H"];
+    entryCtxByName.set(row.name, {
+      price: row.lastPrice,
+      support: h1?.support ?? null,
+      resistance: h1?.resistance ?? null,
+      sma20: h1?.sma20 ?? null,
+      atr: h1?.atr ?? null,
+      candle: h1?.high != null && h1?.low != null ? { high: h1.high, low: h1.low } : null,
+      leverage: levDefault,
+      mode: modeDefault,
+    });
+  }
+
   const results = (n: Note) => (
     <div className="flex flex-col gap-1.5">
       <p className="text-[11px] font-bold uppercase tracking-wide text-slate-500">Ideas in this run</p>
@@ -556,6 +780,7 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
             <Outcome
               key={t.id}
               t={t}
+              ctx={entryCtxByName.get(t.name)}
               onChange={(patch) => updateIdea(n.id, t.id, patch)}
               onDelete={() => removeIdea(n.id, t.id)}
             />
@@ -788,6 +1013,7 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
                                 <Outcome
                                   key={t.id}
                                   t={t}
+                                  ctx={entryCtxByName.get(t.name)}
                                   runLabel={runTitle(n)}
                                   onChange={(patch) => updateIdea(n.id, t.id, patch)}
                                   onDelete={() => removeIdea(n.id, t.id)}
