@@ -79,6 +79,7 @@ function Outcome({ t, onChange, onDelete, runLabel }: { t: TrackedIdea; onChange
   const [err, setErr] = useState("");
   const [f, setF] = useState({ entry: "", sl: "", tp1: "", tp: "", at: "" });
   const watching = isWatch(t);
+  const beLive = !!r && r.status === "BREAK EVEN" && !!r.running; // TP1 hit, SL moved to BE, still open
   const tone = watching ? "bg-violet-200 text-violet-900"
     : !r || r.status === "OPEN" ? "bg-slate-200 text-slate-800"
     : r.status === "WIN" ? "bg-emerald-600 text-white"
@@ -86,8 +87,16 @@ function Outcome({ t, onChange, onDelete, runLabel }: { t: TrackedIdea; onChange
     : "bg-amber-400 text-slate-900";
   const label = watching ? "WATCH"
     : !r ? (t.confirmed ? "READY · not checked" : "NOT CHECKED")
-    : r.status === "BREAK EVEN" && r.running ? "BREAK EVEN · still monitoring"
+    : beLive ? "BREAK EVEN · still monitoring"
     : r.status;
+  // Live R from current price vs original risk (entry → original SL). After TP1, stored r is often 0 while still running.
+  const risk = Math.abs(t.entry - t.sl) || 1;
+  const sideSign = t.side === "LONG" ? 1 : -1;
+  const liveR = r?.price != null && Number.isFinite(r.price)
+    ? (sideSign * (r.price - t.entry)) / risk
+    : r?.r ?? null;
+  const showR = beLive || (r && r.status === "OPEN") ? liveR : r?.r ?? null;
+  const displaySl = beLive ? t.be : t.sl;
   const detail = watching
     ? (t.watchNote || (t.trigger != null
       ? `Waiting for a later candle to close ${t.side === "LONG" ? "above" : "below"} ${px(t.trigger)}. Press Check results to update.`
@@ -95,8 +104,11 @@ function Outcome({ t, onChange, onDelete, runLabel }: { t: TrackedIdea; onChange
     : !r ? (t.confirmedAt ? `Confirmed at ${clock(t.confirmedAt)}. Levels are live — press Check results to track SL / TP.` : "not checked yet")
     : r.status === "WIN" ? `TP reached at ${r.at ? clock(r.at) : "?"}. Finished.`
     : r.status === "LOSE" ? `SL reached at ${r.at ? clock(r.at) : "?"}. Finished.`
-    : r.status === "BREAK EVEN" ? (r.running ? "TP1 reached, so the SL is now at break-even. Still monitoring: it ends as WIN if the TP is reached, or BREAK EVEN if price returns to the break-even stop" : `TP1 reached, then price returned to the break-even stop at ${r.at ? clock(r.at) : "?"}. Finished.`)
-    : `no level reached yet, price now ${r.price == null ? "n/a" : px(r.price)}. Still monitoring.`;
+    : beLive
+      ? `TP1 reached — SL moved to break-even (${px(t.be)}). Price now ${r.price == null ? "n/a" : px(r.price)}. Ends as WIN if TP is hit, or BREAK EVEN if price returns to the BE stop.`
+      : r.status === "BREAK EVEN"
+        ? `TP1 reached, then price returned to the break-even stop at ${r.at ? clock(r.at) : "?"}. Finished.`
+        : `no level reached yet, price now ${r.price == null ? "n/a" : px(r.price)}. Still monitoring.`;
 
   const open = () => {
     setF({ entry: String(t.entry), sl: String(t.sl), tp1: String(t.tp1), tp: String(t.tp), at: toInput(t.at) });
@@ -130,11 +142,16 @@ function Outcome({ t, onChange, onDelete, runLabel }: { t: TrackedIdea; onChange
       </p>
       <p className="tabular-nums text-slate-600">
         {watching && t.trigger != null ? <>Confirm {px(t.trigger)} · </> : null}
-        Entry {px(t.entry)} · SL {px(t.sl)} · TP1 {px(t.tp1)} · TP {px(t.tp)}
+        Entry {px(t.entry)}
+        {" · "}SL {px(displaySl)}
+        {beLive ? <span className="text-amber-800"> (moved to BE; was {px(t.sl)})</span> : null}
+        {" · "}TP1 {px(t.tp1)} · TP {px(t.tp)}
         {t.edited ? " · your own levels" : ""} · from {clock(t.at)}
       </p>
       {r && (
-        <p>{detail} · {r.r >= 0 ? "+" : ""}{r.r.toFixed(1)}R
+        <p>
+          {detail}
+          {showR != null ? <> · {showR >= 0 ? "+" : ""}{showR.toFixed(1)}R{beLive || r.status === "OPEN" ? " live" : ""}</> : null}
           {r.ambiguous ? " · one candle touched two levels, so the worse outcome was counted" : ""}
           {r.partial ? " · the first minutes after the entry are not covered by the data" : ""}
           <span className="text-slate-500"> (checked {clock(r.checkedAt)} with {r.interval} candles)</span>
