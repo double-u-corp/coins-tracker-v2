@@ -420,11 +420,12 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
           }
 
           // --- Armed ideas: normal SL / TP simulation ---
+          // Level is side/entry/sl/tp1/tp/be only — start time is applied by filtering bars, not passed to simulateIdea
           if (!isArmed(t)) continue;
           const start = t.confirmedAt ?? t.at;
           const own = bars.filter((b) => b.ts >= start);
           done.set(t.id, {
-            ...simulateIdea({ ...t, at: start }, own),
+            ...simulateIdea(t, own),
             checkedAt: Date.now(),
             partial: own.length === 0 || j.from > start + (STEP_MS[j.interval] ?? 0),
             interval: j.interval,
