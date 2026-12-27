@@ -269,7 +269,7 @@ export function buildSummary(i: SummaryInput): Summary {
       md.push("## Data used");
       md.push(...i.sources.map((x) => `- ${x.name}: loaded ${t(x.at)}, ${x.fresh ? "**fresh**" : x.used ? "**old**, still used" : "**old, not used**"}`));
     }
-    md.push("## Reminder", "Stick to the calculated levels only: SL beyond the last 1H wick or 1.5x the coin's average hourly range (whichever is farther), TP1 at the wick tip or the same distance as the SL, TP at twice the SL distance. Do not chase a coin that already moved past its entry. No rushing. This is a rule-based note, not a prediction or advice.");
+    md.push("## Reminder", "Stick to the calculated levels only: SL beyond the last 1H wick or 1.5x the coin's average hourly range (whichever is farther), TP1 at the wick tip or the same distance as the SL, TP at about 1.25x the SL distance (small-profit target). Do not chase a coin that already moved past its entry. No rushing. This is a rule-based note, not a prediction or advice.");
   }
   const mid = (r: Range) => (r.lo + r.hi) / 2;
   const at = i.priceAt ?? now;

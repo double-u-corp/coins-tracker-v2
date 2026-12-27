@@ -54,7 +54,8 @@ export function planTrade(i: PlanInput): PlanResult {
     }
   } else return err("No price range for this coin yet. Fetch prices and signals and pick the coin, or enter your own SL.");
 
-  let reward = 2 * risk, rewardSpread = spread;
+  // Final TP aims for a modest ~1.25R so the target is more often reachable (small-profit mode).
+  let reward = 1.25 * risk, rewardSpread = spread;
   if (i.tp != null && !Number.isNaN(i.tp)) {
     if (!(i.tp > 0) || (i.tp - E) * g <= 0) return err(`Your TP must be ${g > 0 ? "above" : "below"} the entry for a ${i.dir}.`);
     reward = Math.abs(i.tp - E); rewardSpread = 0;

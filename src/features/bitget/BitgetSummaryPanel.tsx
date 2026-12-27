@@ -13,8 +13,9 @@ const FRESH_MS = 15 * 60_000; // without a Run all in progress, data older than 
 type RowLike = { name: string; symbol: string; bitgetSymbol: string; lastPrice: number | null; price24hPcnt: number | null; available: boolean };
 type Result = Sim & { checkedAt: number; partial: boolean; interval: string };
 type Orig = { entry: number; sl: number; tp1: number; tp: number; be: number; at: number };
-// taken: you really entered it. edited: you replaced the suggested levels with your own. orig: the suggested levels, kept so you can go back.
-type TrackedIdea = Tracked & { result?: Result; taken?: boolean; edited?: boolean; orig?: Orig };
+// edited: you replaced the suggested levels with your own. orig: the suggested levels, kept so you can go back.
+// reversed: you flipped the suggested side and kept monitoring the opposite direction with rebuilt levels.
+type TrackedIdea = Tracked & { result?: Result; edited?: boolean; orig?: Orig; reversed?: boolean; origSide?: "LONG" | "SHORT" };
 type Note = { id: number; at: number; lean: string; text: string; ideas?: TrackedIdea[] };
 type Frame = { tf: string; bull: number; bear: number; mixed: number };
 const shortOf = (t: ReturnType<typeof trendLine>): TrendShort | null => (t ? { short: t.short, side: t.side, stage: t.stage } : null);
@@ -30,8 +31,38 @@ const toInput = (ms: number) => {
   return d.toISOString().slice(0, 16); // value for a datetime-local box, in the browser's time zone
 };
 
+/** Flip side and rebuild SL / TP1 / TP at the same distances from entry (opposite direction). */
+function reverseLevels(t: TrackedIdea): Partial<TrackedIdea> {
+  const risk = Math.abs(t.entry - t.sl) || 1;
+  const tp1d = Math.abs(t.tp1 - t.entry) || risk;
+  const tpd = Math.abs(t.tp - t.entry) || 1.25 * risk;
+  const side: "LONG" | "SHORT" = t.side === "LONG" ? "SHORT" : "LONG";
+  const ng = side === "LONG" ? 1 : -1;
+  const entry = t.entry;
+  const sl = entry - ng * risk;
+  const tp1 = entry + ng * tp1d;
+  const tp = entry + ng * tpd;
+  const be = entry * (1 + ng * BREAK_EVEN_FEE);
+  const was = t.origSide ?? t.side;
+  const baseGroup = t.group.replace(/^(reversed · was (LONG|SHORT) · )+/, "");
+  return {
+    side,
+    entry,
+    sl,
+    tp1,
+    tp,
+    be,
+    reversed: true,
+    origSide: was,
+    group: `reversed · was ${was} · ${baseGroup}`,
+    result: undefined,
+    edited: true,
+    orig: t.orig ?? { entry: t.entry, sl: t.sl, tp1: t.tp1, tp: t.tp, be: t.be, at: t.at },
+  };
+}
+
 /** One suggested trade, how it turned out, and a form to put in your real entry, SL, TP1, TP and time. */
-function Outcome({ t, onChange, runLabel }: { t: TrackedIdea; onChange: (patch: Partial<TrackedIdea>) => void; runLabel?: string }) {
+function Outcome({ t, onChange, onDelete, runLabel }: { t: TrackedIdea; onChange: (patch: Partial<TrackedIdea>) => void; onDelete?: () => void; runLabel?: string }) {
   const r = t.result;
   const [editing, setEditing] = useState(false);
   const [err, setErr] = useState("");
@@ -65,9 +96,15 @@ function Outcome({ t, onChange, runLabel }: { t: TrackedIdea; onChange: (patch: 
   );
 
   return (
-    <div className={`rounded border p-2 ${t.taken ? "border-indigo-400 bg-indigo-50" : "border-slate-200"}`}>
+    <div className={`rounded border p-2 ${t.reversed ? "border-violet-400 bg-violet-50" : "border-slate-200"}`}>
       {runLabel && <p className="text-[10px] font-bold uppercase text-slate-500">Run {runLabel}</p>}
-      <p><b>{t.name}</b> {t.side} · {t.group}{t.confirmed == null ? "" : t.confirmed ? " · confirmed when noted" : " · not confirmed when noted"} <span className={`ml-1 rounded px-1.5 py-0.5 font-bold ${tone}`}>{label}</span></p>
+      <p>
+        <b>{t.name}</b> {t.side}
+        {t.reversed && t.origSide ? <span className="ml-1 rounded bg-violet-200 px-1.5 py-0.5 text-[10px] font-bold text-violet-900">reversed from {t.origSide}</span> : null}
+        {" · "}{t.group}
+        {t.confirmed == null ? "" : t.confirmed ? " · confirmed when noted" : " · not confirmed when noted"}
+        <span className={`ml-1 rounded px-1.5 py-0.5 font-bold ${tone}`}>{label}</span>
+      </p>
       <p className="tabular-nums text-slate-600">Entry {px(t.entry)} · SL {px(t.sl)} · TP1 {px(t.tp1)} · TP {px(t.tp)}{t.edited ? " · your own levels" : ""} · from {clock(t.at)}</p>
       {r && (
         <p>{detail} · {r.r >= 0 ? "+" : ""}{r.r.toFixed(1)}R
@@ -77,18 +114,40 @@ function Outcome({ t, onChange, runLabel }: { t: TrackedIdea; onChange: (patch: 
         </p>
       )}
       <div className="mt-1 flex flex-wrap items-center gap-3">
-        <label className="flex items-center gap-1 font-bold"><input type="checkbox" checked={!!t.taken} onChange={(e) => onChange({ taken: e.target.checked })} />I really entered this trade</label>
-        {!editing && <button type="button" onClick={open} className="font-bold text-indigo-700 underline">Edit my levels</button>}
-        {t.orig && !editing && <button type="button" onClick={() => onChange({ ...t.orig!, edited: false, orig: undefined, result: undefined })} className="font-bold text-slate-600 underline">Back to suggested levels</button>}
+        {!editing && <button type="button" onClick={open} className="font-bold text-indigo-700 underline">Edit levels</button>}
+        {!editing && (
+          <button
+            type="button"
+            onClick={() => onChange(reverseLevels(t))}
+            className="font-bold text-violet-700 underline"
+            title={`Flip to ${t.side === "LONG" ? "SHORT" : "LONG"} and rebuild SL / TP1 / TP at the same distances`}
+          >
+            Reverse to {t.side === "LONG" ? "SHORT" : "LONG"}
+          </button>
+        )}
+        {t.orig && !editing && (
+          <button
+            type="button"
+            onClick={() => onChange({ ...t.orig!, side: t.origSide ?? t.side, edited: false, reversed: false, origSide: undefined, group: t.group.replace(/^(reversed · was (LONG|SHORT) · )+/, ""), orig: undefined, result: undefined })}
+            className="font-bold text-slate-600 underline"
+          >
+            Back to suggested levels
+          </button>
+        )}
+        {onDelete && (
+          <button type="button" onClick={onDelete} className="font-bold text-rose-700 underline">
+            Delete this idea
+          </button>
+        )}
       </div>
       {editing && (
         <div className="mt-2 grid gap-2 rounded border border-slate-300 bg-white p-2">
-          <div className="grid grid-cols-2 gap-2">{field("entry", "My entry price")}{field("sl", "My SL")}{field("tp1", "My TP1")}{field("tp", "My TP")}</div>
-          <label className="flex flex-col">When I entered (your time)<input type="datetime-local" value={f.at} onChange={(e) => setF({ ...f, at: e.target.value })} className={box} /></label>
+          <div className="grid grid-cols-2 gap-2">{field("entry", "Entry price")}{field("sl", "SL")}{field("tp1", "TP1")}{field("tp", "TP")}</div>
+          <label className="flex flex-col">Entry time (your time)<input type="datetime-local" value={f.at} onChange={(e) => setF({ ...f, at: e.target.value })} className={box} /></label>
           <p className="text-[10px] text-slate-500">Checking starts from this time. The break-even stop is set just beyond your entry to cover fees. Saving clears the old result, so press the check button again.</p>
           {err && <p role="alert" className="text-rose-700">{err}</p>}
           <div className="flex gap-2">
-            <button type="button" onClick={save} className="rounded-md bg-indigo-600 px-3 py-1 font-bold text-white">Save my levels</button>
+            <button type="button" onClick={save} className="rounded-md bg-indigo-600 px-3 py-1 font-bold text-white">Save levels</button>
             <button type="button" onClick={() => setEditing(false)} className="rounded-md border border-slate-400 px-3 py-1 font-bold">Cancel</button>
           </div>
         </div>
@@ -280,25 +339,28 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
     });
   const allIdeas = notes.flatMap((n) => n.ideas ?? []);
   const statsAll = buildStats(allIdeas);
-  const statsTaken = buildStats(allIdeas.filter((t) => t.taken));
+  const statsReversed = buildStats(allIdeas.filter((t) => t.reversed));
   const statLine = (x: ReturnType<typeof buildStats>[number]) => `${x.g}: ${x.win} win, ${x.be} break even, ${x.lose} lose, ${x.open} open${x.avgR == null ? "" : `, average ${x.avgR >= 0 ? "+" : ""}${x.avgR.toFixed(2)}R`}`;
 
   const updateIdea = (noteId: number, ideaId: string, patch: Partial<TrackedIdea>) =>
     save(notesRef.current.map((n) => (n.id === noteId ? { ...n, ideas: n.ideas?.map((t) => (t.id === ideaId ? { ...t, ...patch } : t)) } : n)));
 
+  const removeIdea = (noteId: number, ideaId: string) =>
+    save(notesRef.current.map((n) => (n.id === noteId ? { ...n, ideas: (n.ideas ?? []).filter((t) => t.id !== ideaId) } : n)).filter((n) => (n.ideas?.length ?? 0) > 0 || n.text));
+
   const copyResults = async () => {
     const rowsMd = allIdeas.map((t) => {
       const r = t.result;
       const out = !r ? "not checked" : r.status === "BREAK EVEN" && r.running ? "BREAK EVEN (still monitoring)" : r.status;
-      return `| ${new Date(t.at).toLocaleString()} | ${t.name} | ${t.side} | ${groupOf(t)} | ${t.taken ? "yes" : "no"} | ${t.edited ? "yes" : "no"} | ${px(t.entry)} | ${px(t.sl)} | ${px(t.tp1)} | ${px(t.tp)} | ${out} | ${r ? r.r.toFixed(1) : ""} | ${r?.ambiguous ? "two levels in one candle" : ""}${r?.partial ? " partial data" : ""} |`;
+      return `| ${new Date(t.at).toLocaleString()} | ${t.name} | ${t.side} | ${groupOf(t)} | ${t.reversed ? "yes" : "no"} | ${t.edited ? "yes" : "no"} | ${px(t.entry)} | ${px(t.sl)} | ${px(t.tp1)} | ${px(t.tp)} | ${out} | ${r ? r.r.toFixed(1) : ""} | ${r?.ambiguous ? "two levels in one candle" : ""}${r?.partial ? " partial data" : ""} |`;
     });
     const md = [
       "## Bitget trade idea results",
-      ...(statsTaken.length ? ["**Trades I really entered**", ...statsTaken.map((x) => `- ${statLine(x)}`)] : []),
+      ...(statsReversed.length ? ["**Reversed ideas**", ...statsReversed.map((x) => `- ${statLine(x)}`)] : []),
       "**All ideas, as if entered at the noted price**",
       ...statsAll.map((x) => `- ${statLine(x)}`),
       "",
-      "| Time | Coin | Side | Type | I entered | My levels | Entry | SL | TP1 | TP | Result | R | Notes |",
+      "| Time | Coin | Side | Type | Reversed | My levels | Entry | SL | TP1 | TP | Result | R | Notes |",
       "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
       ...rowsMd,
     ].join("\n");
@@ -318,7 +380,16 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
   const results = (n: Note) => (
     <div className="flex flex-col gap-1">
       <p className="font-bold">Monitoring</p>
-      {n.ideas?.length ? n.ideas.map((t) => <Outcome key={t.id} t={t} onChange={(patch) => updateIdea(n.id, t.id, patch)} />) : <p className="text-slate-500">This run has no tracked ideas (it was made before tracking, every idea was already being monitored, or none was suggested).</p>}
+      {n.ideas?.length
+        ? n.ideas.map((t) => (
+            <Outcome
+              key={t.id}
+              t={t}
+              onChange={(patch) => updateIdea(n.id, t.id, patch)}
+              onDelete={() => removeIdea(n.id, t.id)}
+            />
+          ))
+        : <p className="text-slate-500">This run has no tracked ideas (it was made before tracking, every idea was already being monitored, or none was suggested).</p>}
     </div>
   );
   const tally = (list: TrackedIdea[]) => {
@@ -369,7 +440,7 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
           {allIdeas.length > 0 && (
             <div className="flex flex-col gap-3 rounded-xl border border-slate-300 bg-slate-50 p-2">
               <p className="text-sm font-bold">Trade tracking dashboard</p>
-              {statsTaken.length > 0 && tiles("Trades I really entered", allIdeas.filter((t) => t.taken), "text-indigo-700")}
+              {allIdeas.some((t) => t.reversed) && tiles("Reversed ideas (you flipped the suggested side)", allIdeas.filter((t) => t.reversed), "text-violet-700")}
               {tiles("All ideas, as if entered at the noted price", allIdeas, "text-slate-800")}
               <div className="flex flex-col gap-1">
                 <p className="font-bold">By type (tap one to open its monitoring)</p>
@@ -383,13 +454,21 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
                       </button>
                       {on && (
                         <div className="mt-1 flex flex-col gap-1">
-                          {entries.filter((e) => e.t.result && groupOf(e.t) === x.g).map(({ n, t }) => <Outcome key={t.id} t={t} runLabel={runTitle(n)} onChange={(patch) => updateIdea(n.id, t.id, patch)} />)}
+                          {entries.filter((e) => groupOf(e.t) === x.g).map(({ n, t }) => (
+                            <Outcome
+                              key={t.id}
+                              t={t}
+                              runLabel={runTitle(n)}
+                              onChange={(patch) => updateIdea(n.id, t.id, patch)}
+                              onDelete={() => removeIdea(n.id, t.id)}
+                            />
+                          ))}
                         </div>
                       )}
                     </div>
                   );
                 })}
-                <p className="text-[11px] text-slate-500">Each press of the check button looks at every idea that is not finished. An idea only finishes when the TP is reached (WIN), the SL is reached (LOSE), or, after TP1, price returns to the break-even stop (BREAK EVEN). Until then it keeps being monitored. Ideas older than 10 days can no longer be checked.</p>
+                <p className="text-[11px] text-slate-500">Each press of the check button looks at every idea that is not finished. An idea only finishes when the TP is reached (WIN), the SL is reached (LOSE), or, after TP1, price returns to the break-even stop (BREAK EVEN). Until then it keeps being monitored. Ideas older than 10 days can no longer be checked. Use <b>Reverse</b> to monitor the opposite side with rebuilt entry / SL / TP1 / TP; use <b>Delete this idea</b> to drop one idea without deleting the whole run.</p>
               </div>
             </div>
           )}
