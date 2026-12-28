@@ -16,6 +16,15 @@ type Orig = { entry: number; sl: number; tp1: number; tp: number; be: number; at
 // edited: you replaced the suggested levels with your own. orig: the suggested levels, kept so you can go back.
 // reversed: you flipped the suggested side and kept monitoring the opposite direction with rebuilt levels.
 // watchNote / confirmedAt: hammer confirm flow updated by Check results.
+/** When key levels were hit (ms). Filled from Check results and edits. */
+type IdeaEvents = {
+  editedAt?: number;
+  filledAt?: number;
+  tp1At?: number;
+  tpAt?: number;
+  slAt?: number;
+  beAt?: number;
+};
 type TrackedIdea = Tracked & {
   result?: Result;
   edited?: boolean;
@@ -24,6 +33,9 @@ type TrackedIdea = Tracked & {
   origSide?: "LONG" | "SHORT";
   watchNote?: string;
   confirmedAt?: number;
+  /** Limit entry already filled — no need to wait for fill (esp. after reverse/edit). */
+  entryFilled?: boolean;
+  events?: IdeaEvents;
 };
 type Note = { id: number; at: number; lean: string; text: string; ideas?: TrackedIdea[] };
 type Frame = { tf: string; bull: number; bear: number; mixed: number };
@@ -32,6 +44,8 @@ const STEP_MS: Record<string, number> = { "1m": 60_000, "5m": 300_000, "15m": 90
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const px = (n: number) => n.toLocaleString(undefined, { maximumSignificantDigits: 5 });
 const clock = (t: number) => new Date(t).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+/** Date + time for event labels (edit, TP1, TP, SL). */
+const dt = (t: number) => new Date(t).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 const isFinal = (r?: Result) => !!r && r.status !== "OPEN" && !r.running;
 const isWatch = (t: TrackedIdea) => t.kind === "hammer" && t.confirmed === false;
 const isArmed = (t: TrackedIdea) => t.kind !== "hammer" || t.confirmed === true;
@@ -47,7 +61,52 @@ type EntryCtx = {
   candle: { high: number; low: number } | null;
   leverage: number;
   mode: "isolated" | "cross";
+  book?: { bidsPct: number; fillsBuyPct: number | null } | null;
 };
+
+/** Clear reverse-or-close guidance when the live book leans against an open idea. */
+function bookPressureAdvice(side: "LONG" | "SHORT", book: { bidsPct: number; fillsBuyPct: number | null } | null | undefined): null | {
+  against: boolean;
+  headline: string;
+  detail: string;
+  prefer: "close" | "reverse" | "wait";
+} {
+  if (!book) return null;
+  const bookMine = side === "LONG" ? book.bidsPct : 100 - book.bidsPct;
+  const fillMine = book.fillsBuyPct == null ? null : side === "LONG" ? book.fillsBuyPct : 100 - book.fillsBuyPct;
+  const bookLine = `${book.bidsPct.toFixed(0)}% bids${book.fillsBuyPct != null ? `, recent trades ${book.fillsBuyPct.toFixed(0)}% buys` : ""}`;
+  if (bookMine >= 50 && (fillMine == null || fillMine >= 50)) {
+    return {
+      against: false,
+      headline: `Order book still supports this ${side}`,
+      detail: `${bookLine}: book ${bookMine.toFixed(0)}% on your side${fillMine != null ? `, fills ${fillMine.toFixed(0)}% on your side` : ""}.`,
+      prefer: "wait",
+    };
+  }
+  if (bookMine < 50 && fillMine != null && fillMine < 50) {
+    return {
+      against: true,
+      headline: `Book and trades lean against this ${side}`,
+      detail: `${bookLine}. Both resting orders and recent fills go the other way.`,
+      prefer: "close",
+    };
+  }
+  if (bookMine < 50) {
+    return {
+      against: true,
+      headline: `Order book leans against this ${side}`,
+      detail: `${bookLine}. Resting liquidity is on the other side${fillMine != null && fillMine >= 55 ? ", though recent trades still support you" : ""}.`,
+      prefer: fillMine != null && fillMine >= 55 ? "wait" : "reverse",
+    };
+  }
+  // book ok but fills against
+  return {
+    against: true,
+    headline: `Recent trades lean against this ${side}`,
+    detail: `${bookLine}. Book is ok, but aggressive flow is the other way.`,
+    prefer: "wait",
+  };
+}
 
 type EntryPreset = { id: string; label: string; price: number };
 
@@ -120,7 +179,7 @@ const toInput = (ms: number) => {
 };
 
 /** Flip side and rebuild SL / TP1 / TP at the same distances from entry (opposite direction). */
-function reverseLevels(t: TrackedIdea): Partial<TrackedIdea> {
+function reverseLevels(t: TrackedIdea, livePrice?: number | null): Partial<TrackedIdea> {
   const risk = Math.abs(t.entry - t.sl) || 1;
   const tp1d = Math.abs(t.tp1 - t.entry) || risk;
   const tpd = Math.abs(t.tp - t.entry) || 1.25 * risk;
@@ -133,6 +192,11 @@ function reverseLevels(t: TrackedIdea): Partial<TrackedIdea> {
   const be = entry * (1 + ng * BREAK_EVEN_FEE);
   const was = t.origSide ?? t.side;
   const baseGroup = t.group.replace(/^(reversed · was (LONG|SHORT) · )+/, "");
+  const now = Date.now();
+  const price = livePrice ?? t.result?.price ?? null;
+  const fill = entryFillStatus(side, entry, price);
+  // Reversed ideas already through the entry are auto-fulfilled — no further fill wait
+  const autoFilled = fill.filled;
   return {
     side,
     entry,
@@ -145,8 +209,41 @@ function reverseLevels(t: TrackedIdea): Partial<TrackedIdea> {
     group: `reversed · was ${was} · ${baseGroup}`,
     result: undefined,
     edited: true,
+    entryFilled: autoFilled,
+    events: {
+      ...(t.events ?? {}),
+      editedAt: now,
+      filledAt: autoFilled ? now : undefined,
+      tp1At: undefined,
+      tpAt: undefined,
+      slAt: undefined,
+      beAt: undefined,
+    },
+    watchNote: autoFilled
+      ? `Reversed to ${side}. Entry treated as already filled${price != null ? ` (price ${px(price)} vs entry ${px(entry)})` : ""}.`
+      : `Reversed to ${side}. Waiting for entry fill at ${px(entry)}.`,
     orig: t.orig ?? { entry: t.entry, sl: t.sl, tp1: t.tp1, tp: t.tp, be: t.be, at: t.at },
   };
+}
+
+/** Merge level-hit timestamps from a check result into the idea's event log. */
+function eventsFromResult(prev: IdeaEvents | undefined, r: Result): IdeaEvents {
+  const e: IdeaEvents = { ...(prev ?? {}) };
+  const when = r.at && r.at > 0 ? r.at : r.checkedAt;
+  if (r.status === "WIN") {
+    e.tpAt = when;
+    if (!e.tp1At) e.tp1At = when; // TP implies TP1 was earlier or same path
+  } else if (r.status === "LOSE") {
+    e.slAt = when;
+  } else if (r.status === "BREAK EVEN") {
+    if (r.running) {
+      e.tp1At = e.tp1At ?? when;
+    } else {
+      e.beAt = when;
+      e.tp1At = e.tp1At ?? when;
+    }
+  }
+  return e;
 }
 
 /** One suggested trade, how it turned out, and a form to put in your real entry, SL, TP1, TP and time. */
@@ -176,18 +273,28 @@ function Outcome({ t, onChange, onDelete, runLabel, ctx }: { t: TrackedIdea; onC
     : r?.r ?? null;
   const showR = beLive || (r && r.status === "OPEN") ? liveR : r?.r ?? null;
   const displaySl = beLive ? t.be : t.sl;
+  const bookAdvice = !watching && !isFinal(r) ? bookPressureAdvice(t.side, ctx?.book) : null;
+  const ev = t.events;
   const detail = watching
     ? (t.watchNote || (t.trigger != null
       ? `Waiting for a later candle to close ${t.side === "LONG" ? "above" : "below"} ${px(t.trigger)}. Press Check results to update.`
       : "Waiting for confirm. Press Check results to update."))
-    : !r ? (t.confirmedAt ? `Confirmed at ${clock(t.confirmedAt)}. Levels are live — press Check results to track SL / TP.` : "not checked yet")
-    : r.status === "WIN" ? `TP reached at ${r.at ? clock(r.at) : "?"}. Finished.`
-    : r.status === "LOSE" ? `SL reached at ${r.at ? clock(r.at) : "?"}. Finished.`
+    : !r ? (t.confirmedAt ? `Confirmed at ${dt(t.confirmedAt)}. Levels are live — press Check results to track SL / TP.` : "not checked yet")
+    : r.status === "WIN" ? `TP reached at ${r.at ? dt(r.at) : ev?.tpAt ? dt(ev.tpAt) : "?"}. Finished.`
+    : r.status === "LOSE" ? `SL reached at ${r.at ? dt(r.at) : ev?.slAt ? dt(ev.slAt) : "?"}. Finished.`
     : beLive
-      ? `TP1 reached — SL moved to break-even (${px(t.be)}). Price now ${r.price == null ? "n/a" : px(r.price)}. Ends as WIN if TP is hit, or BREAK EVEN if price returns to the BE stop.`
+      ? `TP1 reached${ev?.tp1At ? ` at ${dt(ev.tp1At)}` : r.at ? ` at ${dt(r.at)}` : ""} — SL moved to break-even (${px(t.be)}). Price now ${r.price == null ? "n/a" : px(r.price)}. Ends as WIN if TP is hit, or BREAK EVEN if price returns to the BE stop.`
       : r.status === "BREAK EVEN"
-        ? `TP1 reached, then price returned to the break-even stop at ${r.at ? clock(r.at) : "?"}. Finished.`
+        ? `TP1 reached, then price returned to the break-even stop at ${r.at ? dt(r.at) : ev?.beAt ? dt(ev.beAt) : "?"}. Finished.`
         : `no level reached yet, price now ${r.price == null ? "n/a" : px(r.price)}. Still monitoring.`;
+  const eventBits: string[] = [];
+  if (ev?.editedAt) eventBits.push(`edited ${dt(ev.editedAt)}`);
+  if (t.entryFilled || ev?.filledAt) eventBits.push(`entry filled${ev?.filledAt ? ` ${dt(ev.filledAt)}` : ""}`);
+  if (ev?.tp1At) eventBits.push(`TP1 ${dt(ev.tp1At)}`);
+  if (ev?.tpAt) eventBits.push(`TP ${dt(ev.tpAt)}`);
+  if (ev?.slAt) eventBits.push(`SL ${dt(ev.slAt)}`);
+  if (ev?.beAt) eventBits.push(`BE stop ${dt(ev.beAt)}`);
+  if (t.confirmedAt) eventBits.push(`pattern confirm ${dt(t.confirmedAt)}`);
 
   const open = () => {
     setF({ entry: String(t.entry), sl: String(t.sl), tp1: String(t.tp1), tp: String(t.tp), at: toInput(t.at) });
@@ -242,6 +349,9 @@ function Outcome({ t, onChange, onDelete, runLabel, ctx }: { t: TrackedIdea; onC
     const at = f.at ? new Date(f.at).getTime() : t.at;
     if (!(at > 0) || at > Date.now()) return setErr("The entry time cannot be in the future.");
     const g = t.side === "LONG" ? 1 : -1;
+    const now = Date.now();
+    // If the edited entry is already through (or this is a reverse already marked filled), stamp filled
+    const filled = fillCheck.filled || !!t.entryFilled;
     onChange({
       entry: lv.entry,
       sl: lv.sl,
@@ -250,9 +360,20 @@ function Outcome({ t, onChange, onDelete, runLabel, ctx }: { t: TrackedIdea; onC
       be: lv.entry * (1 + g * BREAK_EVEN_FEE),
       at,
       edited: true,
+      entryFilled: filled,
+      events: {
+        ...(t.events ?? {}),
+        editedAt: now,
+        filledAt: filled ? (t.events?.filledAt ?? now) : undefined,
+        // Clear level hits after a level edit — re-check from the new entry time
+        tp1At: undefined,
+        tpAt: undefined,
+        slAt: undefined,
+        beAt: undefined,
+      },
       orig: t.orig ?? { entry: t.entry, sl: t.sl, tp1: t.tp1, tp: t.tp, be: t.be, at: t.at },
       result: undefined,
-      watchNote: fillCheck.filled ? `Entry preset saved — ${fillCheck.text}` : undefined,
+      watchNote: fillCheck.filled ? `Entry preset saved — ${fillCheck.text}` : t.watchNote,
     });
     setEditing(false);
   };
@@ -297,15 +418,54 @@ function Outcome({ t, onChange, onDelete, runLabel, ctx }: { t: TrackedIdea; onC
           {showR != null ? <> · {showR >= 0 ? "+" : ""}{showR.toFixed(1)}R{beLive || r.status === "OPEN" ? " live" : ""}</> : null}
           {r.ambiguous ? " · one candle touched two levels, so the worse outcome was counted" : ""}
           {r.partial ? " · the first minutes after the entry are not covered by the data" : ""}
-          <span className="text-slate-500"> (checked {clock(r.checkedAt)} with {r.interval} candles)</span>
+          <span className="text-slate-500"> (checked {dt(r.checkedAt)} with {r.interval} candles)</span>
         </p>
+      )}
+      {eventBits.length > 0 && (
+        <p className="text-[11px] text-slate-600">
+          <span className="font-bold text-slate-700">Timeline: </span>
+          {eventBits.join(" · ")}
+        </p>
+      )}
+      {t.entryFilled && !isFinal(r) && (
+        <p className="text-[11px] font-bold text-emerald-800">Entry marked filled — not waiting for a limit fill.</p>
+      )}
+      {bookAdvice?.against && (
+        <div className="mt-2 rounded-md border-2 border-rose-400 bg-rose-50 p-2 text-[12px] text-rose-950">
+          <p className="font-extrabold uppercase tracking-wide text-rose-800">Action needed · {bookAdvice.headline}</p>
+          <p className="mt-0.5">{bookAdvice.detail}</p>
+          <p className="mt-1 font-bold">
+            {bookAdvice.prefer === "close" && "Suggestion: CLOSE this idea (book and flow both against you)."}
+            {bookAdvice.prefer === "reverse" && `Suggestion: REVERSE to ${t.side === "LONG" ? "SHORT" : "LONG"}, or close if you do not want the other side.`}
+            {bookAdvice.prefer === "wait" && "Suggestion: wait — mixed signals; do not add size."}
+          </p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {bookAdvice.prefer !== "close" && (
+              <button
+                type="button"
+                onClick={() => onChange(reverseLevels(t, ctx?.price ?? r?.price))}
+                className="rounded-md bg-violet-700 px-2.5 py-1 text-[11px] font-bold text-white"
+              >
+                Reverse to {t.side === "LONG" ? "SHORT" : "LONG"}
+              </button>
+            )}
+            {onDelete && (
+              <button type="button" onClick={onDelete} className="rounded-md bg-rose-700 px-2.5 py-1 text-[11px] font-bold text-white">
+                Close / delete idea
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+      {bookAdvice && !bookAdvice.against && (
+        <p className="text-[11px] text-emerald-800">{bookAdvice.headline}: {bookAdvice.detail}</p>
       )}
       <div className="mt-1 flex flex-wrap items-center gap-3">
         {!editing && <button type="button" onClick={open} className="font-bold text-indigo-700 underline">Edit levels</button>}
         {!editing && (
           <button
             type="button"
-            onClick={() => onChange(reverseLevels(t))}
+            onClick={() => onChange(reverseLevels(t, ctx?.price ?? r?.price))}
             className="font-bold text-violet-700 underline"
             title={`Flip to ${t.side === "LONG" ? "SHORT" : "LONG"} and rebuild SL / TP1 / TP at the same distances`}
           >
@@ -664,7 +824,20 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
         const patch = patches.get(t.id);
         const res = done.get(t.id);
         if (!patch && !res) return t;
-        return { ...t, ...patch, ...(res ? { result: res } : {}) };
+        const next: TrackedIdea = { ...t, ...patch };
+        if (res) {
+          next.result = res;
+          next.events = eventsFromResult(next.events, res);
+          // If price is already through entry on check, mark filled
+          if (!next.entryFilled && res.price != null) {
+            const fill = entryFillStatus(next.side, next.entry, res.price);
+            if (fill.filled) {
+              next.entryFilled = true;
+              next.events = { ...next.events, filledAt: next.events?.filledAt ?? res.checkedAt };
+            }
+          }
+        }
+        return next;
       }),
     })));
     setChecking("");
@@ -757,9 +930,12 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
   const sizeSaved = read<{ lev?: string; custom?: string; mode?: string }>("bitget-size-v1");
   const levDefault = sizeSaved?.lev === "custom" ? Number(sizeSaved.custom) || 20 : Number(sizeSaved?.lev) || 20;
   const modeDefault: "isolated" | "cross" = sizeSaved?.mode === "cross" ? "cross" : "isolated";
+  const bookSaved = read<{ at?: number; rows?: { name: string; buyPct: number; fills: { buyPct: number } | null }[] }>("bitget-book-v1");
+  const bookByName = new Map((bookSaved?.rows ?? []).map((b) => [b.name, b]));
   const entryCtxByName = new Map<string, EntryCtx>();
   for (const row of rows) {
     const h1 = signals[row.symbol]?.timeframes?.["1H"];
+    const b = bookByName.get(row.name);
     entryCtxByName.set(row.name, {
       price: row.lastPrice,
       support: h1?.support ?? null,
@@ -769,6 +945,7 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
       candle: h1?.high != null && h1?.low != null ? { high: h1.high, low: h1.low } : null,
       leverage: levDefault,
       mode: modeDefault,
+      book: b ? { bidsPct: b.buyPct, fillsBuyPct: b.fills?.buyPct ?? null } : null,
     });
   }
 
