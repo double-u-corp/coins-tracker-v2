@@ -161,16 +161,49 @@ function levelsForEntry(entry: number, side: "LONG" | "SHORT", ctx: EntryCtx | n
   return { entry, sl, tp1, tp, be, note: bits.join(" · ") };
 }
 
-/** Whether a limit-style entry is already fillable given the last checked price. */
-function entryFillStatus(side: "LONG" | "SHORT", entry: number, price: number | null | undefined): { filled: boolean; text: string } {
-  if (price == null || !Number.isFinite(price)) return { filled: false, text: "No checked price yet — press Check results to see if this entry is already filled." };
-  if (side === "LONG") {
-    // Limit buy fills when price trades at or below entry
-    if (price <= entry) return { filled: true, text: `Entry likely filled: last checked price ${px(price)} is at or below entry ${px(entry)}.` };
-    return { filled: false, text: `Entry not filled yet: last checked price ${px(price)} is still above entry ${px(entry)} (waiting for a dip).` };
+/**
+ * Entry fill is independent of OPEN / WIN / LOSE.
+ * OPEN = no SL / TP1 / TP hit yet (you may still be waiting for the limit entry).
+ * Filled = after the idea's start/edit time, price traded through the entry.
+ */
+function entryFillStatus(
+  side: "LONG" | "SHORT",
+  entry: number,
+  price: number | null | undefined,
+  opts?: { since?: number; bars?: { ts: number; high: number; low: number; close: number }[] },
+): { filled: boolean; filledAt?: number; text: string } {
+  const since = opts?.since;
+  const bars = opts?.bars;
+  // Prefer path of bars after the edit/entry time — that is the real fill test
+  if (bars && bars.length && since != null && since > 0) {
+    const after = bars.filter((b) => b.ts >= since);
+    for (const b of after) {
+      if (side === "LONG" && b.low <= entry) {
+        return { filled: true, filledAt: b.ts, text: `Entry filled: low touched ${px(entry)} at ${dt(b.ts)} (after your entry/edit time).` };
+      }
+      if (side === "SHORT" && b.high >= entry) {
+        return { filled: true, filledAt: b.ts, text: `Entry filled: high touched ${px(entry)} at ${dt(b.ts)} (after your entry/edit time).` };
+      }
+    }
+    const last = after[after.length - 1]?.close ?? price;
+    if (side === "LONG") {
+      return { filled: false, text: `Waiting for fill: since ${dt(since)}, price has not traded at or below entry ${px(entry)}${last != null ? ` (last ${px(last)})` : ""}.` };
+    }
+    return { filled: false, text: `Waiting for fill: since ${dt(since)}, price has not traded at or above entry ${px(entry)}${last != null ? ` (last ${px(last)})` : ""}.` };
   }
-  if (price >= entry) return { filled: true, text: `Entry likely filled: last checked price ${px(price)} is at or above entry ${px(entry)}.` };
-  return { filled: false, text: `Entry not filled yet: last checked price ${px(price)} is still below entry ${px(entry)} (waiting for a bounce up into the short).` };
+  if (price == null || !Number.isFinite(price)) {
+    return { filled: false, text: "Waiting for fill — press Check results to test whether entry was touched after your entry/edit time." };
+  }
+  if (side === "LONG") {
+    if (price <= entry) {
+      return { filled: true, text: `Entry likely filled: last price ${px(price)} is at or below entry ${px(entry)} (confirm with Check results for exact time).` };
+    }
+    return { filled: false, text: `Waiting for fill: last price ${px(price)} is still above entry ${px(entry)}.` };
+  }
+  if (price >= entry) {
+    return { filled: true, text: `Entry likely filled: last price ${px(price)} is at or above entry ${px(entry)} (confirm with Check results for exact time).` };
+  }
+  return { filled: false, text: `Waiting for fill: last price ${px(price)} is still below entry ${px(entry)}.` };
 }
 
 const toInput = (ms: number) => {
@@ -246,6 +279,101 @@ function eventsFromResult(prev: IdeaEvents | undefined, r: Result): IdeaEvents {
   return e;
 }
 
+/**
+ * Manually close a still-monitoring BREAK EVEN idea at the current price.
+ * Keeps the idea on the board as a finished BREAK EVEN (does not delete).
+ */
+function closeBeAtMarket(t: TrackedIdea, livePrice: number | null | undefined): Partial<TrackedIdea> {
+  const now = Date.now();
+  const risk = Math.abs(t.entry - t.sl) || 1;
+  const sideSign = t.side === "LONG" ? 1 : -1;
+  const price = livePrice != null && Number.isFinite(livePrice) ? livePrice : t.result?.price ?? t.entry;
+  const rMult = (sideSign * (price - t.entry)) / risk;
+  // Floor at 0 for a voluntary BE close (TP1 already locked the worst case to ~0R after fees)
+  const finalR = Math.max(0, rMult);
+  const prev = t.result;
+  const result: Result = {
+    status: "BREAK EVEN",
+    running: false,
+    r: finalR,
+    price,
+    at: now,
+    ambiguous: false,
+    checkedAt: now,
+    partial: prev?.partial ?? false,
+    interval: prev?.interval ?? "manual",
+  };
+  return {
+    result,
+    events: {
+      ...(t.events ?? {}),
+      beAt: now,
+      tp1At: t.events?.tp1At ?? prev?.at ?? now,
+    },
+    watchNote: `Closed while still on BREAK EVEN at ${px(price)} (${finalR >= 0 ? "+" : ""}${finalR.toFixed(1)}R).`,
+  };
+}
+
+/** Near final TP while on BE: suggest trail only if flow still favors the trade. */
+function trailNearTpAdvice(
+  t: TrackedIdea,
+  price: number | null | undefined,
+  book: { bidsPct: number; fillsBuyPct: number | null } | null | undefined,
+): null | {
+  near: boolean;
+  favor: boolean;
+  headline: string;
+  detail: string;
+  nextSl: number;
+  nextTp: number;
+  nextBe: number;
+} {
+  if (price == null || !Number.isFinite(price)) return null;
+  const g = t.side === "LONG" ? 1 : -1;
+  const risk = Math.abs(t.entry - t.sl) || 1;
+  const toTp = g * (t.tp - price); // >0 means still room toward TP
+  if (toTp < 0) return null; // already through TP — check results should mark WIN
+  const span = Math.abs(t.tp - t.entry) || risk;
+  // "Near TP2" = within the last ~30% of the entry→TP span, or within 0.35R
+  const near = toTp <= Math.max(0.35 * risk, 0.3 * span);
+  if (!near) return null;
+
+  const bookMine = book ? (t.side === "LONG" ? book.bidsPct : 100 - book.bidsPct) : null;
+  const fillMine = book?.fillsBuyPct == null ? null : t.side === "LONG" ? book.fillsBuyPct : 100 - book.fillsBuyPct;
+  // Favor = resting book and/or aggressive fills still on our side (useful when the broader market is bleeding)
+  const favor =
+    (bookMine != null && bookMine >= 52) ||
+    (fillMine != null && fillMine >= 55) ||
+    (bookMine != null && bookMine >= 48 && fillMine != null && fillMine >= 52);
+
+  // Trail: lock ~half of open profit beyond BE; extend TP by another ~0.6R
+  const openProfit = Math.max(0, g * (price - t.entry));
+  const nextSl = t.entry + g * Math.max(Math.abs(t.be - t.entry), openProfit * 0.5);
+  const nextTp = t.tp + g * 0.6 * risk;
+  const nextBe = nextSl;
+
+  if (favor) {
+    return {
+      near: true,
+      favor: true,
+      headline: "Near TP · flow still favors your side",
+      detail: `Price ${px(price)} is close to TP ${px(t.tp)}. Book/fills still support this ${t.side} — optional: trail SL to lock more, push TP further to catch continuation (useful while the broader market is weak).`,
+      nextSl,
+      nextTp,
+      nextBe,
+    };
+  }
+  return {
+    near: true,
+    favor: false,
+    headline: "Near TP · flow not clearly on your side",
+    detail: `Price ${px(price)} is close to TP ${px(t.tp)}. Book/fills do not clearly favor this ${t.side} — do not trail yet; wait for the current TP (or close at BE if flow turns against you).`,
+    nextSl,
+    nextTp,
+    nextBe,
+  };
+}
+
 /** One suggested trade, how it turned out, and a form to put in your real entry, SL, TP1, TP and time. */
 function Outcome({ t, onChange, onDelete, runLabel, ctx }: { t: TrackedIdea; onChange: (patch: Partial<TrackedIdea>) => void; onDelete?: () => void; runLabel?: string; ctx?: EntryCtx | null }) {
   const r = t.result;
@@ -261,9 +389,13 @@ function Outcome({ t, onChange, onDelete, runLabel, ctx }: { t: TrackedIdea; onC
     : r.status === "WIN" ? "bg-emerald-600 text-white"
     : r.status === "LOSE" ? "bg-rose-600 text-white"
     : "bg-amber-400 text-slate-900";
+  // OPEN = no SL/TP hit yet. Separate from entry fill.
   const label = watching ? "WATCH"
-    : !r ? (t.confirmed ? "READY · not checked" : "NOT CHECKED")
+    : !r
+      ? (t.entryFilled ? "FILLED · not checked" : t.confirmed ? "WAITING FILL · not checked" : "NOT CHECKED")
     : beLive ? "BREAK EVEN · still monitoring"
+    : r.status === "OPEN"
+      ? (t.entryFilled ? "OPEN · filled" : "OPEN · waiting fill")
     : r.status;
   // Live R from current price vs original risk (entry → original SL). After TP1, stored r is often 0 while still running.
   const risk = Math.abs(t.entry - t.sl) || 1;
@@ -274,6 +406,30 @@ function Outcome({ t, onChange, onDelete, runLabel, ctx }: { t: TrackedIdea; onC
   const showR = beLive || (r && r.status === "OPEN") ? liveR : r?.r ?? null;
   const displaySl = beLive ? t.be : t.sl;
   const bookAdvice = !watching && !isFinal(r) ? bookPressureAdvice(t.side, ctx?.book) : null;
+  const trailAdvice = beLive ? trailNearTpAdvice(t, r?.price ?? ctx?.price, ctx?.book) : null;
+  const closeBe = () => onChange(closeBeAtMarket(t, ctx?.price ?? r?.price));
+  const applyTrail = () => {
+    if (!trailAdvice) return;
+    const now = Date.now();
+    onChange({
+      sl: trailAdvice.nextSl,
+      be: trailAdvice.nextBe,
+      tp: trailAdvice.nextTp,
+      // keep tp1 as historical first target
+      edited: true,
+      orig: t.orig ?? { entry: t.entry, sl: t.sl, tp1: t.tp1, tp: t.tp, be: t.be, at: t.at },
+      events: { ...(t.events ?? {}), editedAt: now },
+      watchNote: `Trailed after TP1: SL ${px(trailAdvice.nextSl)}, TP ${px(trailAdvice.nextTp)}.`,
+      result: r
+        ? {
+            ...r,
+            // stay on BE monitoring with new levels; next Check results re-simulates from confirmedAt/at
+            status: "BREAK EVEN",
+            running: true,
+          }
+        : undefined,
+    });
+  };
   const ev = t.events;
   const detail = watching
     ? (t.watchNote || (t.trigger != null
@@ -427,20 +583,25 @@ function Outcome({ t, onChange, onDelete, runLabel, ctx }: { t: TrackedIdea; onC
           {eventBits.join(" · ")}
         </p>
       )}
-      {t.entryFilled && !isFinal(r) && (
-        <p className="text-[11px] font-bold text-emerald-800">Entry marked filled — not waiting for a limit fill.</p>
+      {!watching && (
+        <p className={`text-[11px] font-bold ${t.entryFilled ? "text-emerald-800" : "text-amber-800"}`}>
+          {t.entryFilled
+            ? `Entry filled${ev?.filledAt ? ` at ${dt(ev.filledAt)}` : ""} — order is considered filled; OPEN only means SL/TP not hit yet.`
+            : `Entry not filled yet — waiting for price to touch ${px(t.entry)} after ${dt(t.events?.editedAt ?? t.confirmedAt ?? t.at)}. OPEN does not mean filled.`}
+        </p>
       )}
       {bookAdvice?.against && (
         <div className="mt-2 rounded-md border-2 border-rose-400 bg-rose-50 p-2 text-[12px] text-rose-950">
           <p className="font-extrabold uppercase tracking-wide text-rose-800">Action needed · {bookAdvice.headline}</p>
           <p className="mt-0.5">{bookAdvice.detail}</p>
           <p className="mt-1 font-bold">
-            {bookAdvice.prefer === "close" && "Suggestion: CLOSE this idea (book and flow both against you)."}
-            {bookAdvice.prefer === "reverse" && `Suggestion: REVERSE to ${t.side === "LONG" ? "SHORT" : "LONG"}, or close if you do not want the other side.`}
-            {bookAdvice.prefer === "wait" && "Suggestion: wait — mixed signals; do not add size."}
+            {beLive && "You are on BREAK EVEN (TP1 already hit). Prefer close at market to lock ~0R rather than reverse unless you want the other side."}
+            {!beLive && bookAdvice.prefer === "close" && "Suggestion: CLOSE this idea (book and flow both against you)."}
+            {!beLive && bookAdvice.prefer === "reverse" && `Suggestion: REVERSE to ${t.side === "LONG" ? "SHORT" : "LONG"}, or close if you do not want the other side.`}
+            {!beLive && bookAdvice.prefer === "wait" && "Suggestion: wait — mixed signals; do not add size."}
           </p>
           <div className="mt-2 flex flex-wrap gap-2">
-            {bookAdvice.prefer !== "close" && (
+            {!beLive && bookAdvice.prefer !== "close" && (
               <button
                 type="button"
                 onClick={() => onChange(reverseLevels(t, ctx?.price ?? r?.price))}
@@ -449,20 +610,47 @@ function Outcome({ t, onChange, onDelete, runLabel, ctx }: { t: TrackedIdea; onC
                 Reverse to {t.side === "LONG" ? "SHORT" : "LONG"}
               </button>
             )}
-            {onDelete && (
+            {beLive ? (
+              <button type="button" onClick={closeBe} className="rounded-md bg-amber-600 px-2.5 py-1 text-[11px] font-bold text-white">
+                Close trade at BE (keep on board)
+              </button>
+            ) : onDelete ? (
               <button type="button" onClick={onDelete} className="rounded-md bg-rose-700 px-2.5 py-1 text-[11px] font-bold text-white">
                 Close / delete idea
               </button>
-            )}
+            ) : null}
           </div>
         </div>
       )}
       {bookAdvice && !bookAdvice.against && (
         <p className="text-[11px] text-emerald-800">{bookAdvice.headline}: {bookAdvice.detail}</p>
       )}
+      {trailAdvice && (
+        <div className={`mt-2 rounded-md border-2 p-2 text-[12px] ${trailAdvice.favor ? "border-emerald-500 bg-emerald-50 text-emerald-950" : "border-amber-400 bg-amber-50 text-amber-950"}`}>
+          <p className="font-extrabold uppercase tracking-wide">{trailAdvice.headline}</p>
+          <p className="mt-0.5">{trailAdvice.detail}</p>
+          {trailAdvice.favor ? (
+            <>
+              <p className="mt-1 font-bold tabular-nums">
+                Suggested trail · SL {px(trailAdvice.nextSl)} · TP {px(trailAdvice.nextTp)}
+              </p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                <button type="button" onClick={applyTrail} className="rounded-md bg-emerald-700 px-2.5 py-1 text-[11px] font-bold text-white">
+                  Apply trail (lock more / push TP)
+                </button>
+                <button type="button" onClick={closeBe} className="rounded-md border border-amber-700 px-2.5 py-1 text-[11px] font-bold text-amber-900">
+                  Close at BE instead
+                </button>
+              </div>
+            </>
+          ) : (
+            <p className="mt-1 font-bold">Hold for the current TP — do not move SL/TP while flow is unclear.</p>
+          )}
+        </div>
+      )}
       <div className="mt-1 flex flex-wrap items-center gap-3">
         {!editing && <button type="button" onClick={open} className="font-bold text-indigo-700 underline">Edit levels</button>}
-        {!editing && (
+        {!editing && !beLive && (
           <button
             type="button"
             onClick={() => onChange(reverseLevels(t, ctx?.price ?? r?.price))}
@@ -481,9 +669,25 @@ function Outcome({ t, onChange, onDelete, runLabel, ctx }: { t: TrackedIdea; onC
             Back to suggested levels
           </button>
         )}
-        {onDelete && (
+        {beLive && (
+          <button type="button" onClick={closeBe} className="font-bold text-amber-800 underline">
+            Close trade at BE
+          </button>
+        )}
+        {onDelete && !beLive && (
           <button type="button" onClick={onDelete} className="font-bold text-rose-700 underline">
             Delete this idea
+          </button>
+        )}
+        {onDelete && beLive && (
+          <button
+            type="button"
+            onClick={() => {
+              if (confirm("Delete this idea entirely? Prefer “Close trade at BE” to keep the finished result on the board.")) onDelete();
+            }}
+            className="font-bold text-rose-700 underline"
+          >
+            Delete entirely
           </button>
         )}
       </div>
@@ -737,6 +941,7 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
     }
     const done = new Map<string, Result>();
     const patches = new Map<string, Partial<TrackedIdea>>();
+    const fills = new Map<string, { filled: boolean; filledAt?: number; text: string }>();
     const failed: string[] = [];
     let n = 0;
     let newlyConfirmed = 0;
@@ -812,6 +1017,10 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
             partial: own.length === 0 || j.from > start + (STEP_MS[j.interval] ?? 0),
             interval: j.interval,
           });
+          // Fill test uses edit time when present so a re-edited entry is judged only after that moment
+          const fillSince = t.events?.editedAt ?? t.confirmedAt ?? t.at;
+          const fill = entryFillStatus(t.side, t.entry, own.length ? own[own.length - 1].close : null, { since: fillSince, bars: own });
+          fills.set(t.id, fill);
         }
       } catch (e) {
         failed.push(`${symbol.replace("USDT", "")}: ${(e as Error).message}`);
@@ -823,18 +1032,26 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
       ideas: nt.ideas?.map((t) => {
         const patch = patches.get(t.id);
         const res = done.get(t.id);
-        if (!patch && !res) return t;
+        const fill = fills.get(t.id);
+        if (!patch && !res && !fill) return t;
         const next: TrackedIdea = { ...t, ...patch };
         if (res) {
           next.result = res;
           next.events = eventsFromResult(next.events, res);
-          // If price is already through entry on check, mark filled
-          if (!next.entryFilled && res.price != null) {
-            const fill = entryFillStatus(next.side, next.entry, res.price);
-            if (fill.filled) {
-              next.entryFilled = true;
-              next.events = { ...next.events, filledAt: next.events?.filledAt ?? res.checkedAt };
+        }
+        // Entry fill from bars after edit/entry time (not the same as OPEN)
+        if (fill) {
+          if (fill.filled) {
+            next.entryFilled = true;
+            next.events = {
+              ...(next.events ?? {}),
+              filledAt: next.events?.filledAt ?? fill.filledAt ?? res?.checkedAt,
+            };
+            if (!next.watchNote || next.watchNote.startsWith("Waiting for fill") || next.watchNote.startsWith("Entry")) {
+              next.watchNote = fill.text;
             }
+          } else if (!next.entryFilled) {
+            next.watchNote = fill.text;
           }
         }
         return next;
