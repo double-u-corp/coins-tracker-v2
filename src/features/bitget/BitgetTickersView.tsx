@@ -4,6 +4,7 @@ import BitgetFlowPanel from "./BitgetFlowPanel";
 import BitgetMoversPanel from "./BitgetMoversPanel";
 import BitgetBookPanel from "./BitgetBookPanel";
 import BitgetCatalystPanel from "./BitgetCatalystPanel";
+import BitgetSupport30Panel from "./BitgetSupport30Panel";
 import BitgetSizePanel from "./BitgetSizePanel";
 import { NO_BIAS, trendLine } from "@/lib/trendAge";
 import BitgetSummaryPanel from "./BitgetSummaryPanel";
@@ -12,7 +13,7 @@ import CardSignal, { labelOf, withStreak, type SignalResult } from "./BitgetCard
 const STORAGE_KEY = "bitget-tickers-v1";
 const SIGNAL_KEY = "bitget-signals-v1";
 // Order the "Run all" button works through, one after another to stay inside Bitget's rate limits
-const STAGES = [["prices", "Prices & signals"], ["flow", "Buyers vs sellers"], ["movers", "15m movers"], ["book", "Order book"], ["news", "Catalysts"], ["summary", "Run summary"]] as const;
+const STAGES = [["prices", "Prices & signals"], ["flow", "Buyers vs sellers"], ["movers", "15m movers"], ["book", "Order book"], ["news", "Catalysts"], ["support30", "30-day support"], ["summary", "Run summary"]] as const;
 const WHALE_KEY = "bitget-whale-v1";
 type WhaleSet = { m15: number | null; h1: number | null; h4: number | null };
 type Whale = { cur: WhaleSet & { at: number }; prev: WhaleSet | null };
@@ -553,6 +554,8 @@ export default function BitgetTickersView() {
       <BitgetBookPanel coins={rows.filter((r) => r.available).map((r) => ({ name: r.name, symbol: r.bitgetSymbol }))} autoRun={stage === "book"} onAutoDone={() => advance("book")} />
 
       <BitgetCatalystPanel rows={rows} signals={signals} autoRun={stage === "news"} onAutoDone={() => advance("news")} />
+
+      <BitgetSupport30Panel coins={rows.filter((r) => r.available).map((r) => ({ name: r.name, symbol: r.bitgetSymbol }))} autoRun={stage === "support30"} onAutoDone={() => advance("support30")} />
 
       <BitgetSummaryPanel rows={rows} signals={signals} mood={{ label: mood.label, frames: mood.frames }} whale={whale ? { m15: whale.cur.m15, h1: whale.cur.h1, at: whale.cur.at } : null} pricesAt={fetchedAt ? Date.parse(fetchedAt) : null} since={stage ? runStart ?? undefined : undefined} autoRun={stage === "summary"} onAutoDone={() => setStage(null)} />
 

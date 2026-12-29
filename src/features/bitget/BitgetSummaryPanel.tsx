@@ -867,11 +867,16 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
     const book = new Map((savedBook?.rows ?? []).filter((b) => (b.at ?? bookAt ?? 0) >= cutoff).map((b) => [b.name, b]));
     const signalsAt = Math.max(0, ...Object.values(signals).map((x) => (x.updatedAt ? Date.parse(x.updatedAt) : 0))) || null;
     const whaleFresh = whale != null && whale.at >= cutoff - 150_000; // the server caches the whale reading for up to 2 minutes
+    const savedSupport = read<{ at?: number; rows?: { name: string; support30: number; distPct: number; at: boolean; near: boolean }[] }>("bitget-support30-v1");
+    const supportAt = savedSupport?.at ?? null;
+    const supportFresh = supportAt != null && supportAt >= cutoff;
+    const supportMap = new Map((savedSupport?.rows ?? []).map((x) => [x.name, x]));
     const sources: Source[] = [
       { name: "Prices", at: pricesAt, fresh: pricesAt != null && pricesAt >= cutoff, used: true },
       { name: "Signals", at: signalsAt, fresh: signalsAt != null && signalsAt >= cutoff, used: true },
       { name: "Order books and recent trades", at: bookAt, fresh: bookFresh, used: bookFresh || book.size > 0 },
       { name: "BTC whale flow", at: whale?.at ?? null, fresh: whaleFresh, used: whaleFresh },
+      { name: "30-day support", at: supportAt, fresh: supportFresh, used: supportFresh || supportMap.size > 0 },
     ];
     const size = read<{ lev?: string; custom?: string; mode?: string }>("bitget-size-v1");
     const leverage = size?.lev === "custom" ? Number(size.custom) || 20 : Number(size?.lev) || 20;
@@ -891,6 +896,11 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
         dir15: sg?.timeframes?.["15m"]?.direction ?? null, dir1h: sg?.timeframes?.["1H"]?.direction ?? null, hourPct: sg?.timeframes?.["15m"]?.chg4 ?? null,
         book: b ? { bidsPct: b.buyPct, fillsBuyPct: b.fills?.buyPct ?? null } : null,
         flaggedConfirmed: flags.some((f) => f.pair === r.symbol && f.confirmed),
+        support30: (() => {
+          const s = supportMap.get(r.name);
+          if (!s) return null;
+          return { low: s.support30, distPct: s.distPct, near: !!s.near, at: !!s.at };
+        })(),
       };
     });
     const btcRow = rows.find((r) => r.bitgetSymbol === "BTCUSDT");

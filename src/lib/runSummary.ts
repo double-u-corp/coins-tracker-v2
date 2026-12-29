@@ -13,6 +13,8 @@ export type CoinSnap = {
   trend1h?: TrendShort | null; trend4h?: TrendShort | null; // when the MACD momentum turned and how far the move has gone
   book: { bidsPct: number; fillsBuyPct: number | null } | null;
   flaggedConfirmed: boolean;
+  /** Lowest low of ~30 completed daily candles; near = within 2.5%, at = within 1%. */
+  support30?: { low: number; distPct: number; near: boolean; at: boolean } | null;
 };
 export type SummaryInput = {
   moodLabel: string;
@@ -219,11 +221,32 @@ export function buildSummary(i: SummaryInput): Summary {
         const sameWay = (side === "LONG") === (tr.side === "bullish");
         if (!sameWay) warn.push("this goes against the 1H momentum");
       }
-      if (c.flaggedConfirmed) warn.push("flagged for an abnormal move, check the catalyst panel first");
+      if (c.flaggedConfirmed) {
+        warn.push("confirmed catalyst flag — research before size; not treated as ready-to-trade alone");
+        if (tier === 1) tier = 2;
+        pts -= 1;
+      }
+      // 30-day support: favor LONGs near the low in a weak tape; avoid SHORTs sitting on the floor
+      if (c.support30) {
+        const s = c.support30;
+        if (side === "LONG" && (s.at || s.near)) {
+          pts += s.at ? 2 : 1;
+          why.push(s.at ? `at 30d support (+${s.distPct.toFixed(2)}%)` : `near 30d support (+${s.distPct.toFixed(2)}%)`);
+          if (tier > 1 && s.at) tier = Math.max(1, tier - 1) as 1 | 2 | 3;
+        } else if (side === "SHORT" && s.at) {
+          skipped.push(`${c.name}: sitting on 30-day support — short not ready`);
+          continue;
+        } else if (side === "SHORT" && s.near) {
+          warn.push(`near 30d support (+${s.distPct.toFixed(2)}%) — short needs strong book`);
+          pts -= 1;
+        }
+      }
       const plan = planTrade({ budgetUsdt: BUDGET_USDT, leverage: i.leverage, entry: c.price, dir: side, atr: c.atr1h, candle: c.candle, mode: i.mode });
       if (!plan.ok) { skipped.push(`${c.name}: ${plan.error}`); continue; }
       // Prefer fresh book: demote tier when book is missing
       if (!c.book && tier === 1) tier = 2;
+      // Catalyst + no support context: not "ready" for top tier
+      if (c.flaggedConfirmed && !(c.support30?.at || c.support30?.near) && tier === 1) tier = 2;
       scored.push({ name: c.name, side, tier, why, warn, trend: tr?.short ?? null, plan, pts });
     }
     // Best tier first, so a weaker match only fills the list when fewer than three coins pass the strict checks
@@ -279,7 +302,7 @@ export function buildSummary(i: SummaryInput): Summary {
       if (skipped.length) md.push(`**Skipped:** ${skipped.slice(0, 4).join("; ")}.`);
     }
 
-    md.push("## Candle patterns: 1H and 4H");
+    md.push("## Candle patterns");
     md.push("The name depends on what came before the candle. After a fall, the **hammer** and the **inverted hammer** point up, so they are **LONG** ideas. After a rise, the **hanging man** and the **shooting star** point down, so they are **SHORT** ideas. A hammer and a hanging man have a small body at the top and a long lower wick. An inverted hammer and a shooting star have a small body at the bottom and a long upper wick. Patterns start as **WATCH only** — press **Check results** to see if a later candle of that timeframe has closed past the confirm level. Only then is the idea ready to enter and tracked for SL / TP.");
     const group = (title: string, list: HammerIdea[]) => {
       md.push(`**${title}**`);
@@ -306,6 +329,31 @@ export function buildSummary(i: SummaryInput): Summary {
     group("Short setups: shooting star and hanging man (after a rise)", shorts);
     if (patternSkipped.length) md.push(`**Skipped, the order book leans the other way:** ${patternSkipped.slice(0, 5).join("; ")}.`);
     if (noTrend.length) md.push(`**Not counted, no clear trend before the candle:** ${noTrend.slice(0, 4).join(", ")}.`);
+
+    // --- Catalysts ---
+    const catal = i.coins.filter((c) => c.flaggedConfirmed);
+    md.push("## Catalysts");
+    if (!catal.length) {
+      md.push("No coin has a **confirmed** abnormal-move flag right now (15m and 1H both abnormal in the same direction). Check the Catalysts panel for single-TF flags and research prompts.");
+    } else {
+      md.push("Confirmed flags mean unusual range/volume — **not** an automatic entry. Research first; the note demotes these unless structure (e.g. 30d support) also lines up.");
+      md.push(...catal.map((c) => `- **${c.name}**: confirmed catalyst flag · 15m ${c.labels.m15 || "n/a"}, 1H ${c.labels.h1 || "n/a"}${c.support30?.at ? " · also at 30d support" : c.support30?.near ? " · near 30d support" : ""}`));
+    }
+
+    // --- 30-day support ---
+    const at30 = i.coins.filter((c) => c.support30?.at).sort((a, b) => (a.support30!.distPct - b.support30!.distPct));
+    const near30 = i.coins.filter((c) => c.support30?.near && !c.support30?.at).sort((a, b) => (a.support30!.distPct - b.support30!.distPct));
+    md.push("## 30-day support");
+    if (!i.coins.some((c) => c.support30)) {
+      md.push("No 30-day support data in this run. Press **Run all** (or fetch **30-day support**) so daily lows can be scored.");
+    } else {
+      md.push("Support = lowest low of the last ~30 **completed** daily candles. **At** = within 1% of that low; **near** = within 2.5%. LONG ideas near/at support get a small boost; SHORTs sitting on the floor are skipped.");
+      if (at30.length) md.push("**At support:** " + at30.map((c) => `${c.name} (+${c.support30!.distPct.toFixed(2)}%, low ${c.support30!.low})`).join("; ") + ".");
+      else md.push("**At support:** none.");
+      if (near30.length) md.push("**Near support:** " + near30.slice(0, 8).map((c) => `${c.name} (+${c.support30!.distPct.toFixed(2)}%)`).join("; ") + (near30.length > 8 ? "…" : "."));
+      else md.push("**Near support:** none.");
+    }
+
     if (i.sources?.length) {
       const t = (at: number | null) => (at == null ? "never" : new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }));
       md.push("## Data used");
