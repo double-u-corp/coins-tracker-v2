@@ -292,13 +292,16 @@ function closeBeAtMarket(t: TrackedIdea, livePrice: number | null | undefined): 
   // Floor at 0 for a voluntary BE close (TP1 already locked the worst case to ~0R after fees)
   const finalR = Math.max(0, rMult);
   const prev = t.result;
+  // Spread previous Sim fields (e.g. tp1Hit) so the Result stays assignable to Sim
   const result: Result = {
+    ...(prev as Result | undefined),
     status: "BREAK EVEN",
     running: false,
     r: finalR,
     price,
     at: now,
     ambiguous: false,
+    tp1Hit: true,
     checkedAt: now,
     partial: prev?.partial ?? false,
     interval: prev?.interval ?? "manual",
