@@ -883,12 +883,17 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
     const supportAt = savedSupport?.at ?? null;
     const supportFresh = supportAt != null && supportAt >= cutoff;
     const supportMap = new Map((savedSupport?.rows ?? []).map((x) => [x.name, x]));
+    const savedSma = read<{ at?: number; rows?: { name: string; sma20: number; distPct: number; near: boolean; touching: boolean; smaUp: boolean }[] }>("bitget-sma20-v1");
+    const smaAt = savedSma?.at ?? null;
+    const smaFresh = smaAt != null && smaAt >= cutoff;
+    const smaMap = new Map((savedSma?.rows ?? []).map((x) => [x.name, x]));
     const sources: Source[] = [
       { name: "Prices", at: pricesAt, fresh: pricesAt != null && pricesAt >= cutoff, used: true },
       { name: "Signals", at: signalsAt, fresh: signalsAt != null && signalsAt >= cutoff, used: true },
       { name: "Order books and recent trades", at: bookAt, fresh: bookFresh, used: bookFresh || book.size > 0 },
       { name: "BTC whale flow", at: whale?.at ?? null, fresh: whaleFresh, used: whaleFresh },
       { name: "30-day support", at: supportAt, fresh: supportFresh, used: supportFresh || supportMap.size > 0 },
+      { name: "SMA20 touch", at: smaAt, fresh: smaFresh, used: smaFresh || smaMap.size > 0 },
     ];
     const size = read<{ lev?: string; custom?: string; mode?: string }>("bitget-size-v1");
     const leverage = size?.lev === "custom" ? Number(size.custom) || 20 : Number(size?.lev) || 20;
@@ -912,6 +917,11 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
           const s = supportMap.get(r.name);
           if (!s) return null;
           return { low: s.support30, distPct: s.distPct, near: !!s.near, at: !!s.at };
+        })(),
+        sma20touch: (() => {
+          const s = smaMap.get(r.name);
+          if (!s) return null;
+          return { sma20: s.sma20, distPct: s.distPct, near: !!s.near, touching: !!s.touching, smaUp: !!s.smaUp };
         })(),
       };
     });

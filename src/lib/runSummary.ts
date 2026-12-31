@@ -15,6 +15,8 @@ export type CoinSnap = {
   flaggedConfirmed: boolean;
   /** Lowest low of ~30 completed daily candles; near = within 2.5%, at = within 1%. */
   support30?: { low: number; distPct: number; near: boolean; at: boolean } | null;
+  /** 1H price above SMA20 and close (bullish pullback / imminent touch from above). */
+  sma20touch?: { sma20: number; distPct: number; near: boolean; touching: boolean; smaUp: boolean } | null;
 };
 export type SummaryInput = {
   moodLabel: string;
@@ -247,6 +249,21 @@ export function buildSummary(i: SummaryInput): Summary {
       if (!c.book && tier === 1) tier = 2;
       // Catalyst + no support context: not "ready" for top tier
       if (c.flaggedConfirmed && !(c.support30?.at || c.support30?.near) && tier === 1) tier = 2;
+      // SMA20 under price and about to touch: constructive for LONG only
+      if (c.sma20touch && (c.sma20touch.near || c.sma20touch.touching)) {
+        if (side === "LONG") {
+          pts += c.sma20touch.touching ? 2 : 1;
+          if (c.sma20touch.smaUp) pts += 1;
+          why.push(
+            c.sma20touch.touching
+              ? `1H price touching SMA20 from above (+${c.sma20touch.distPct.toFixed(2)}%)${c.sma20touch.smaUp ? ", SMA rising" : ""}`
+              : `1H price near SMA20 from above (+${c.sma20touch.distPct.toFixed(2)}%)${c.sma20touch.smaUp ? ", SMA rising" : ""}`,
+          );
+        } else {
+          warn.push("price is above SMA20 and close to it — short leans against the average");
+          pts -= 1;
+        }
+      }
       scored.push({ name: c.name, side, tier, why, warn, trend: tr?.short ?? null, plan, pts });
     }
     // Best tier first, so a weaker match only fills the list when fewer than three coins pass the strict checks
@@ -352,6 +369,21 @@ export function buildSummary(i: SummaryInput): Summary {
       else md.push("**At support:** none.");
       if (near30.length) md.push("**Near support:** " + near30.slice(0, 8).map((c) => `${c.name} (+${c.support30!.distPct.toFixed(2)}%)`).join("; ") + (near30.length > 8 ? "…" : "."));
       else md.push("**Near support:** none.");
+    }
+
+    // --- SMA20 touch (price above average, about to tag it) ---
+    const smaRows = i.coins.filter((c) => c.sma20touch && (c.sma20touch.near || c.sma20touch.touching));
+    const smaTouch = smaRows.filter((c) => c.sma20touch!.touching).sort((a, b) => a.sma20touch!.distPct - b.sma20touch!.distPct);
+    const smaNear = smaRows.filter((c) => c.sma20touch!.near && !c.sma20touch!.touching).sort((a, b) => a.sma20touch!.distPct - b.sma20touch!.distPct);
+    md.push("## SMA20 touch");
+    if (!i.coins.some((c) => c.sma20touch != null)) {
+      md.push("No SMA20 scan in this run. Press **Run all** (or **SMA20 touch**) after prices & signals.");
+    } else {
+      md.push("Only coins with **price above the 1H SMA20** (average under price). Touching ≤ 0.4% above the average; near ≤ 1.2%. A **rising** SMA under price is the more constructive bullish pullback case — not a guaranteed crossover.");
+      if (smaTouch.length) md.push("**Touching from above:** " + smaTouch.map((c) => `${c.name} (+${c.sma20touch!.distPct.toFixed(2)}%${c.sma20touch!.smaUp ? ", SMA rising" : ""})`).join("; ") + ".");
+      else md.push("**Touching from above:** none.");
+      if (smaNear.length) md.push("**Near from above:** " + smaNear.slice(0, 8).map((c) => `${c.name} (+${c.sma20touch!.distPct.toFixed(2)}%${c.sma20touch!.smaUp ? ", rising" : ""})`).join("; ") + (smaNear.length > 8 ? "…" : "."));
+      else md.push("**Near from above:** none.");
     }
 
     if (i.sources?.length) {
