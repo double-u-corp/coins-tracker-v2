@@ -543,48 +543,11 @@ export default function BitgetTickersView() {
       {stage && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4" role="dialog" aria-modal="true" aria-labelledby="run-all-title">
           <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-xl border border-slate-300 bg-white p-4 shadow-xl">
-            <h2 id="run-all-title" className="text-base font-bold text-slate-900">
-              {stage === "done" ? "Run all complete" : "Run all in progress"}
-            </h2>
-            <p className="mt-1 text-xs text-slate-500">
-              {stage === "done"
-                ? "All steps finished. Short scan summary below — close when you have read it."
-                : "Steps run one after another to stay inside Bitget rate limits. Keep this tab open until finished."}
-            </p>
-            <ol className="mt-3 flex flex-col gap-2">
-              {STAGES.map(([key, label], i) => {
-                const done = stage === "done" || stageIndex > i;
-                const running = stage !== "done" && stageIndex === i;
-                return (
-                  <li
-                    key={key}
-                    className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-sm ${
-                      done ? "border-emerald-300 bg-emerald-50 text-emerald-900"
-                        : running ? "border-indigo-400 bg-indigo-50 text-indigo-900"
-                        : "border-slate-200 bg-slate-50 text-slate-500"
-                    }`}
-                  >
-                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-bold">
-                      {done ? "✓" : running ? (
-                        <span className="inline-block h-3.5 w-3.5 animate-spin rounded-full border-2 border-indigo-600 border-t-transparent" aria-hidden />
-                      ) : (
-                        i + 1
-                      )}
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="font-bold">{label}</span>
-                      <span className="ml-2 text-[11px] font-medium uppercase tracking-wide">
-                        {done ? "done" : running ? "running" : "waiting"}
-                      </span>
-                    </span>
-                  </li>
-                );
-              })}
-            </ol>
             {stage === "done" ? (
-              <div className="mt-4 rounded-lg border border-indigo-200 bg-indigo-50/80 p-3">
-                <p className="text-[11px] font-bold uppercase tracking-wide text-indigo-900">Scan summary</p>
-                <ul className="mt-2 list-disc space-y-1 pl-4 text-sm text-slate-800">
+              <>
+                <h2 id="run-all-title" className="text-base font-bold text-slate-900">Run all complete</h2>
+                <p className="mt-1 text-xs text-slate-500">Short scan summary — close when you have read it.</p>
+                <ul className="mt-3 list-disc space-y-1.5 pl-4 text-sm text-slate-800">
                   {(runRecap.length ? runRecap : ["No summary details available."]).map((line, i) => (
                     <li key={i}>{line}</li>
                   ))}
@@ -592,16 +555,50 @@ export default function BitgetTickersView() {
                 <button
                   type="button"
                   onClick={() => { setStage(null); setRunRecap([]); setRunStart(null); }}
-                  className="mt-3 w-full rounded-md bg-indigo-600 px-3 py-2 text-sm font-bold text-white hover:bg-indigo-700"
+                  className="mt-4 w-full rounded-md bg-indigo-600 px-3 py-2 text-sm font-bold text-white hover:bg-indigo-700"
                 >
                   Close
                 </button>
-              </div>
+              </>
             ) : (
-              <p className="mt-3 text-[11px] text-slate-500">
-                Step {Math.max(1, stageIndex + 1)} of {STAGES.length}
-                {stageIndex >= 0 && stageIndex < STAGES.length ? `: ${STAGES[stageIndex][1]}` : ""}. About 5 minutes total.
-              </p>
+              <>
+                <h2 id="run-all-title" className="text-base font-bold text-slate-900">Run all in progress</h2>
+                <p className="mt-1 text-xs text-slate-500">Steps run one after another to stay inside Bitget rate limits. Keep this tab open until finished.</p>
+                <ol className="mt-3 flex flex-col gap-2">
+                  {STAGES.map(([key, label], i) => {
+                    const done = stageIndex > i;
+                    const running = stageIndex === i;
+                    return (
+                      <li
+                        key={key}
+                        className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-sm ${
+                          done ? "border-emerald-300 bg-emerald-50 text-emerald-900"
+                            : running ? "border-indigo-400 bg-indigo-50 text-indigo-900"
+                            : "border-slate-200 bg-slate-50 text-slate-500"
+                        }`}
+                      >
+                        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-bold">
+                          {done ? "✓" : running ? (
+                            <span className="inline-block h-3.5 w-3.5 animate-spin rounded-full border-2 border-indigo-600 border-t-transparent" aria-hidden />
+                          ) : (
+                            i + 1
+                          )}
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="font-bold">{label}</span>
+                          <span className="ml-2 text-[11px] font-medium uppercase tracking-wide">
+                            {done ? "done" : running ? "running" : "waiting"}
+                          </span>
+                        </span>
+                      </li>
+                    );
+                  })}
+                </ol>
+                <p className="mt-3 text-[11px] text-slate-500">
+                  Step {Math.max(1, stageIndex + 1)} of {STAGES.length}
+                  {stageIndex >= 0 && stageIndex < STAGES.length ? `: ${STAGES[stageIndex][1]}` : ""}. About 5 minutes total.
+                </p>
+              </>
             )}
           </div>
         </div>
