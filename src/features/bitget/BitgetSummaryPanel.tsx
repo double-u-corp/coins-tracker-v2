@@ -618,7 +618,13 @@ function Outcome({ t, onChange, onDelete, runLabel, ctx }: { t: TrackedIdea; onC
                 Close trade at BE (keep on board)
               </button>
             ) : onDelete ? (
-              <button type="button" onClick={onDelete} className="rounded-md bg-rose-700 px-2.5 py-1 text-[11px] font-bold text-white">
+              <button
+                type="button"
+                onClick={() => {
+                  if (confirm(`Delete this idea (${t.name} ${t.side})? This cannot be undone.`)) onDelete();
+                }}
+                className="rounded-md bg-rose-700 px-2.5 py-1 text-[11px] font-bold text-white"
+              >
                 Close / delete idea
               </button>
             ) : null}
@@ -678,7 +684,13 @@ function Outcome({ t, onChange, onDelete, runLabel, ctx }: { t: TrackedIdea; onC
           </button>
         )}
         {onDelete && !beLive && (
-          <button type="button" onClick={onDelete} className="font-bold text-rose-700 underline">
+          <button
+            type="button"
+            onClick={() => {
+              if (confirm(`Delete this idea (${t.name} ${t.side})? This cannot be undone.`)) onDelete();
+            }}
+            className="font-bold text-rose-700 underline"
+          >
             Delete this idea
           </button>
         )}
@@ -1233,7 +1245,15 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
         <div className="border-t border-slate-100 px-2 py-1"><Markdown text={n.text} /></div>
       </details>
       <div className="mt-2 flex flex-wrap items-center gap-3">
-        <button type="button" onClick={() => { scrollLock.current = window.scrollY; save(notes.filter((z) => z.id !== n.id)); }} className="text-[11px] font-bold text-rose-700 underline">
+        <button
+          type="button"
+          onClick={() => {
+            if (!confirm("Delete this entire run and all of its ideas? This cannot be undone.")) return;
+            scrollLock.current = window.scrollY;
+            save(notes.filter((z) => z.id !== n.id));
+          }}
+          className="mt-1 text-[11px] font-bold text-rose-700 underline"
+        >
           Delete this run
         </button>
       </div>
@@ -1325,23 +1345,12 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
                 type="button"
                 aria-expanded={earlierOpen}
                 onClick={() => { scrollLock.current = window.scrollY; setEarlierOpen(!earlierOpen); }}
-                className="flex w-full items-center justify-between px-2.5 py-2 text-left"
+                className="flex w-full items-center justify-between gap-2 px-2.5 py-2 text-left"
               >
                 <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
                   Earlier runs <span className="font-normal normal-case text-slate-400">({earlier.length})</span>
                 </span>
-                <span className="flex items-center gap-2">
-                  {notes.length > 1 && (
-                    <button
-                      type="button"
-                      onClick={(e) => { e.stopPropagation(); if (confirm("Delete all saved runs?")) save([]); }}
-                      className="text-[11px] font-bold text-rose-600 underline"
-                    >
-                      Delete all
-                    </button>
-                  )}
-                  <span className="text-slate-400" aria-hidden>{earlierOpen ? "▲" : "▼"}</span>
-                </span>
+                <span className="text-slate-400" aria-hidden>{earlierOpen ? "▲" : "▼"}</span>
               </button>
               {earlierOpen && (
                 <div className="flex flex-col gap-1 border-t border-slate-200 px-2 pb-2 pt-1">
@@ -1371,6 +1380,19 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
                       </div>
                     );
                   })}
+                  {notes.length > 1 && (
+                    <div className="mt-2 border-t border-slate-200 pt-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (confirm("Delete ALL saved runs and ideas? This cannot be undone.")) save([]);
+                        }}
+                        className="text-[11px] font-bold text-rose-700 underline"
+                      >
+                        Delete all saved runs
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
             </div>

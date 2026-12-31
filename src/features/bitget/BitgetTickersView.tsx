@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import BitgetFlowPanel from "./BitgetFlowPanel";
 import BitgetMoversPanel from "./BitgetMoversPanel";
 import BitgetBookPanel from "./BitgetBookPanel";
-import BitgetCatalystPanel from "./BitgetCatalystPanel";
+import BitgetCatalystPanel, { computeFlags } from "./BitgetCatalystPanel";
 import BitgetSupport30Panel from "./BitgetSupport30Panel";
 import BitgetSizePanel from "./BitgetSizePanel";
 import { NO_BIAS, trendLine } from "@/lib/trendAge";
@@ -106,7 +106,8 @@ export default function BitgetTickersView() {
   const [whale, setWhale] = useState<Whale | null>(null);
   const [fetchOpen, setFetchOpen] = useState(true);
   const [runStart, setRunStart] = useState<number | null>(null);
-  const [stage, setStage] = useState<(typeof STAGES)[number][0] | null>(null);
+  const [stage, setStage] = useState<(typeof STAGES)[number][0] | "done" | null>(null);
+  const [runRecap, setRunRecap] = useState<string[]>([]);
   const [dirFilter, setDirFilter] = useState<{ tf: string; dir: string } | null>(null);
   const [sideFilter, setSideFilter] = useState("all");
   const [scanning, setScanning] = useState<string | null>(null);
@@ -244,7 +245,57 @@ export default function BitgetTickersView() {
     return !!(d && price != null && price <= d.support + 0.5 * d.atr);
   };
 
+
+  const buildRunRecap = (): string[] => {
+    const lines: string[] = [];
+    try {
+      const notes = JSON.parse(localStorage.getItem("bitget-summary-v1") || "[]") as { lean?: string; ideas?: { name: string; side: string; kind?: string; group?: string; confirmed?: boolean }[] }[];
+      const n = notes[0];
+      if (n) {
+        lines.push(`Market lean: ${n.lean ?? "n/a"}`);
+        const ideas = n.ideas ?? [];
+        const lean = ideas.filter((i) => i.kind === "lean" || (i.group || "").startsWith("lean"));
+        const ham = ideas.filter((i) => i.kind === "hammer");
+        if (lean.length) lines.push(`Trade ideas: ${lean.map((i) => `${i.name} ${i.side}`).join(", ")}`);
+        else lines.push("Trade ideas: none passed the filters this run");
+        if (ham.length) {
+          const watch = ham.filter((i) => i.confirmed === false).length;
+          const ready = ham.filter((i) => i.confirmed !== false).length;
+          lines.push(`Candle patterns: ${ham.length} (${ready} armed/ready, ${watch} still on WATCH) — ${ham.map((i) => `${i.name} ${i.side}`).join(", ")}`);
+        } else lines.push("Candle patterns: none");
+      } else {
+        lines.push("No summary note was written this run");
+      }
+    } catch {
+      lines.push("Could not read the summary note");
+    }
+    try {
+      const flags = computeFlags(rows, signals);
+      const confirmed = flags.filter((f) => f.confirmed);
+      if (confirmed.length) lines.push(`Confirmed catalysts: ${confirmed.map((f) => f.pair.replace(/USDT$/, "")).join(", ")}`);
+      else lines.push("Confirmed catalysts: none");
+    } catch {
+      lines.push("Catalysts: could not read flags");
+    }
+    try {
+      const s = JSON.parse(localStorage.getItem("bitget-support30-v1") || "null") as { rows?: { name: string; at?: boolean; near?: boolean; distPct?: number }[] } | null;
+      const rows30 = s?.rows ?? [];
+      const at = rows30.filter((r) => r.at);
+      const near = rows30.filter((r) => r.near && !r.at);
+      if (!rows30.length) lines.push("30-day support: no data (step may have failed)");
+      else if (!at.length && !near.length) lines.push("30-day support: no coin at or near the 30-day low");
+      else {
+        if (at.length) lines.push(`30-day support — at: ${at.map((r) => r.name).join(", ")}`);
+        if (near.length) lines.push(`30-day support — near: ${near.slice(0, 8).map((r) => r.name).join(", ")}${near.length > 8 ? "…" : ""}`);
+      }
+    } catch {
+      lines.push("30-day support: could not read data");
+    }
+    return lines;
+  };
+
   const advance = (from: (typeof STAGES)[number][0]) => setStage(STAGES[STAGES.findIndex(([k]) => k === from) + 1]?.[0] ?? null);
+
   const runAll = async () => {
     if (stage || loading) return;
     setRunStart(Date.now());
@@ -252,7 +303,7 @@ export default function BitgetTickersView() {
     await run();
     setStage("flow");
   };
-  const stageIndex = STAGES.findIndex(([k]) => k === stage);
+  const stageIndex = stage === "done" ? STAGES.length : STAGES.findIndex(([k]) => k === stage);
 
   const toggleMonitor = (symbol: string) => {
     const next = monitored.includes(symbol) ? monitored.filter((x) => x !== symbol) : [...monitored, symbol];
@@ -475,14 +526,19 @@ export default function BitgetTickersView() {
     <div className="flex flex-col gap-4">
       {stage && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4" role="dialog" aria-modal="true" aria-labelledby="run-all-title">
-          <div className="w-full max-w-md rounded-xl border border-slate-300 bg-white p-4 shadow-xl">
-            <h2 id="run-all-title" className="text-base font-bold text-slate-900">Run all in progress</h2>
-            <p className="mt-1 text-xs text-slate-500">Steps run one after another to stay inside Bitget rate limits. Keep this tab open until finished.</p>
+          <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-xl border border-slate-300 bg-white p-4 shadow-xl">
+            <h2 id="run-all-title" className="text-base font-bold text-slate-900">
+              {stage === "done" ? "Run all complete" : "Run all in progress"}
+            </h2>
+            <p className="mt-1 text-xs text-slate-500">
+              {stage === "done"
+                ? "All steps finished. Short scan summary below — close when you have read it."
+                : "Steps run one after another to stay inside Bitget rate limits. Keep this tab open until finished."}
+            </p>
             <ol className="mt-3 flex flex-col gap-2">
               {STAGES.map(([key, label], i) => {
-                const done = stageIndex > i;
-                const running = stageIndex === i;
-                const pending = stageIndex < i;
+                const done = stage === "done" || stageIndex > i;
+                const running = stage !== "done" && stageIndex === i;
                 return (
                   <li
                     key={key}
@@ -509,10 +565,28 @@ export default function BitgetTickersView() {
                 );
               })}
             </ol>
-            <p className="mt-3 text-[11px] text-slate-500">
-              Step {Math.max(1, stageIndex + 1)} of {STAGES.length}
-              {stageIndex >= 0 ? `: ${STAGES[stageIndex][1]}` : ""}. About 5 minutes total.
-            </p>
+            {stage === "done" ? (
+              <div className="mt-4 rounded-lg border border-indigo-200 bg-indigo-50/80 p-3">
+                <p className="text-[11px] font-bold uppercase tracking-wide text-indigo-900">Scan summary</p>
+                <ul className="mt-2 list-disc space-y-1 pl-4 text-sm text-slate-800">
+                  {(runRecap.length ? runRecap : ["No summary details available."]).map((line, i) => (
+                    <li key={i}>{line}</li>
+                  ))}
+                </ul>
+                <button
+                  type="button"
+                  onClick={() => { setStage(null); setRunRecap([]); setRunStart(null); }}
+                  className="mt-3 w-full rounded-md bg-indigo-600 px-3 py-2 text-sm font-bold text-white hover:bg-indigo-700"
+                >
+                  Close
+                </button>
+              </div>
+            ) : (
+              <p className="mt-3 text-[11px] text-slate-500">
+                Step {Math.max(1, stageIndex + 1)} of {STAGES.length}
+                {stageIndex >= 0 && stageIndex < STAGES.length ? `: ${STAGES[stageIndex][1]}` : ""}. About 5 minutes total.
+              </p>
+            )}
           </div>
         </div>
       )}
@@ -523,7 +597,7 @@ export default function BitgetTickersView() {
         </div>
         <div className="flex w-full flex-col gap-1 sm:w-auto sm:items-end">
           <button type="button" disabled={!!stage || loading} onClick={() => void runAll()} className="w-full rounded-md border border-indigo-500 bg-indigo-600 px-4 py-3 text-sm font-bold text-white disabled:opacity-60 sm:w-auto sm:px-3 sm:py-2 sm:text-xs">
-            {stage ? `Step ${stageIndex + 1} of ${STAGES.length}: ${STAGES[stageIndex][1]}…` : "▶ Run all"}
+            {stage === "done" ? "Run all complete" : stage ? `Step ${stageIndex + 1} of ${STAGES.length}: ${STAGES[stageIndex]?.[1] ?? "…"}…` : "▶ Run all"}
           </button>
           {!stage && <span className="text-[11px] text-slate-500 sm:max-w-[16rem] sm:text-right sm:text-[10px]">Runs every fetch below, one after another (about 5 minutes), then writes the summary note. The size calculator is not included.</span>}
         </div>
@@ -557,7 +631,10 @@ export default function BitgetTickersView() {
 
       <BitgetSupport30Panel coins={rows.filter((r) => r.available).map((r) => ({ name: r.name, symbol: r.bitgetSymbol }))} autoRun={stage === "support30"} onAutoDone={() => advance("support30")} />
 
-      <BitgetSummaryPanel rows={rows} signals={signals} mood={{ label: mood.label, frames: mood.frames }} whale={whale ? { m15: whale.cur.m15, h1: whale.cur.h1, at: whale.cur.at } : null} pricesAt={fetchedAt ? Date.parse(fetchedAt) : null} since={stage ? runStart ?? undefined : undefined} autoRun={stage === "summary"} onAutoDone={() => setStage(null)} />
+      <BitgetSummaryPanel rows={rows} signals={signals} mood={{ label: mood.label, frames: mood.frames }} whale={whale ? { m15: whale.cur.m15, h1: whale.cur.h1, at: whale.cur.at } : null} pricesAt={fetchedAt ? Date.parse(fetchedAt) : null} since={stage ? runStart ?? undefined : undefined} autoRun={stage === "summary"} onAutoDone={() => {
+        setRunRecap(buildRunRecap());
+        setStage("done");
+      }} />
 
       <BitgetSizePanel coins={rows.filter((r) => r.available).map((r) => ({ name: r.name, price: r.lastPrice, atr: signals[r.symbol]?.timeframes?.["1H"]?.atr ?? null, candle: signals[r.symbol]?.timeframes?.["1H"]?.high != null ? { high: signals[r.symbol].timeframes!["1H"]!.high, low: signals[r.symbol].timeframes!["1H"]!.low } : null }))} />
 
