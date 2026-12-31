@@ -1,6 +1,7 @@
 const TICKER_PRICE_URL = "https://api.pro.coins.ph/openapi/quote/v1/ticker/price";
 const CMC_QUOTE_URL = "https://pro-api.coinmarketcap.com/v1/cryptocurrency/quotes/latest";
 const FOREX_API_URL = "https://open.er-api.com/v6/latest/USD";
+const BITGET_TICKERS = "https://api.bitget.com/api/v3/market/tickers";
 
 /**
  * Which coins get tracked is now driven by the `Coin` table (see
@@ -8,9 +9,9 @@ const FOREX_API_URL = "https://open.er-api.com/v6/latest/USD";
  * runtime). This list is only used to seed a *brand new* database via
  * `prisma/seed.ts` — it has no effect once coins already exist in the DB.
  *
- * PHP-quoted pairs (not USDT) — the whole point of tracking on a Philippine
- * exchange is the peso price, so Home/Calendar/Grid/cron all track PHP
- * directly rather than converting from a USD-equivalent quote.
+ * Price source (2026-12): primary = Bitget SPOT USDT × live USD→PHP mid rate.
+ * That feeds cron → Record → Spot chart + 3h polls. Coins.ph / CMC remain
+ * fallbacks when Bitget has no pair or is temporarily down.
  */
 export const DEFAULT_SEED_COINS: { symbol: string; name: string }[] = [
   { symbol: "BTCPHP", name: "Bitcoin" },
@@ -26,30 +27,35 @@ interface CoinsTickerResponse {
   price: string;
 }
 
-/**
- * Fetches the current price for a single symbol from the Coins.ph public
- * ticker endpoint, with custom interceptors for CoinMarketCap tokens.
- */
-/** CMC symbols that may lack a Coins.ph PHP pair (or pair is unreliable). */
-const CMC_FALLBACK_BASES = new Set([
-  "ONDO",
-  "TX",
-  "RENDER",
-  "NEAR",
-  "DOT",
-  "INJ",
-  "ICP",
-  "AVAX", // Avalanche — CMC USD→PHP if Coins.ph AVAXPHP missing/unreliable
-  "APT", // Aptos — CMC USD→PHP if Coins.ph APTPHP missing/unreliable
-  "ALGO", // Algorand — CMC USD→PHP if Coins.ph ALGOPHP missing/unreliable
-  "CRO", // Cronos — CMC USD→PHP if Coins.ph CROPHP missing/unreliable
-  "QNT", // Quant — CMC USD→PHP if Coins.ph QNTPHP missing/unreliable
-  "STRK", // Starknet — CMC USD→PHP if Coins.ph STRKPHP missing/unreliable
-  "TIA", // Celestia — CMC USD→PHP if Coins.ph TIAPHP missing/unreliable
-  "XTZ", // Tezos — CMC USD→PHP if Coins.ph XTZPHP missing/unreliable
-]);
+type BitgetRow = {
+  symbol?: string;
+  lastPrice?: string;
+};
+
+/** App PHP pair → Bitget SPOT USDT symbol when base strip is wrong. */
+const BITGET_SYMBOL_OVERRIDE: Record<string, string> = {
+  SOLPHP: "SOLUSDT",
+  XAUTPHP: "XAUTUSDT",
+};
+
+function toBitgetSymbol(phpOrAppSymbol: string): string {
+  const u = phpOrAppSymbol.toUpperCase();
+  if (BITGET_SYMBOL_OVERRIDE[u]) return BITGET_SYMBOL_OVERRIDE[u];
+  const base = u.replace(/PHP$/i, "");
+  return `${base}USDT`;
+}
+
+/** Short-lived process cache so a full cron run does not N× hit Bitget / FX. */
+let cachedUsdPhp: { rate: number; at: number } | null = null;
+let cachedBitget: { map: Map<string, number>; at: number } | null = null;
+const FX_TTL_MS = 60_000;
+const BITGET_TTL_MS = 45_000;
 
 async function fetchUsdToPhpRate(): Promise<number> {
+  const now = Date.now();
+  if (cachedUsdPhp && now - cachedUsdPhp.at < FX_TTL_MS) {
+    return cachedUsdPhp.rate;
+  }
   const fxRes = await fetch(FOREX_API_URL, { cache: "no-store" });
   if (!fxRes.ok) throw new Error(`Forex API error for USD→PHP (${fxRes.status})`);
   const fxData = (await fxRes.json()) as { rates?: { PHP?: number } };
@@ -57,15 +63,79 @@ async function fetchUsdToPhpRate(): Promise<number> {
   if (!Number.isFinite(rate) || rate <= 0) {
     throw new Error("Forex API returned invalid PHP rate");
   }
+  cachedUsdPhp = { rate, at: now };
   return rate;
+}
+
+async function ensureBitgetLastPrices(): Promise<Map<string, number>> {
+  const now = Date.now();
+  if (cachedBitget && now - cachedBitget.at < BITGET_TTL_MS) {
+    return cachedBitget.map;
+  }
+  const map = new Map<string, number>();
+  const bulk = await fetch(`${BITGET_TICKERS}?category=SPOT`, {
+    headers: { Accept: "application/json" },
+    cache: "no-store",
+  });
+  if (!bulk.ok) {
+    throw new Error(`Bitget bulk tickers HTTP ${bulk.status}`);
+  }
+  const j = (await bulk.json()) as { code?: string; data?: BitgetRow[]; msg?: string };
+  if (j.code !== "00000" || !Array.isArray(j.data)) {
+    throw new Error(`Bitget bulk tickers failed: ${j.msg || j.code || "unknown"}`);
+  }
+  for (const row of j.data) {
+    if (!row.symbol) continue;
+    const p = Number(row.lastPrice);
+    if (Number.isFinite(p) && p > 0) {
+      map.set(String(row.symbol).toUpperCase(), p);
+    }
+  }
+  cachedBitget = { map, at: now };
+  return map;
+}
+
+async function fetchUsdFromBitget(bitgetSymbol: string): Promise<number> {
+  const map = await ensureBitgetLastPrices();
+  const hit = map.get(bitgetSymbol.toUpperCase());
+  if (hit != null && hit > 0) return hit;
+
+  // Single-symbol fill (rare / newly listed)
+  const url = `${BITGET_TICKERS}?category=SPOT&symbol=${encodeURIComponent(bitgetSymbol)}`;
+  const r = await fetch(url, {
+    headers: { Accept: "application/json" },
+    cache: "no-store",
+  });
+  if (!r.ok) throw new Error(`Bitget ${bitgetSymbol} HTTP ${r.status}`);
+  const j = (await r.json()) as { code?: string; data?: BitgetRow[]; msg?: string };
+  if (j.code !== "00000" || !Array.isArray(j.data) || !j.data[0]) {
+    throw new Error(`Bitget ${bitgetSymbol}: ${j.msg || "no data"}`);
+  }
+  const p = Number(j.data[0].lastPrice);
+  if (!Number.isFinite(p) || p <= 0) {
+    throw new Error(`Bitget ${bitgetSymbol}: invalid lastPrice`);
+  }
+  map.set(bitgetSymbol.toUpperCase(), p);
+  return p;
+}
+
+async function fetchPriceFromBitgetPhp(phpSymbol: string): Promise<number> {
+  const bitgetSymbol = toBitgetSymbol(phpSymbol);
+  const [usd, usdToPhp] = await Promise.all([
+    fetchUsdFromBitget(bitgetSymbol),
+    fetchUsdToPhpRate(),
+  ]);
+  const php = usd * usdToPhp;
+  if (!Number.isFinite(php) || php <= 0) {
+    throw new Error(`Bitget→PHP invalid for ${phpSymbol} (${bitgetSymbol})`);
+  }
+  return php;
 }
 
 async function fetchPriceFromCmc(baseSymbol: string): Promise<number> {
   const key = process.env.CMC_API_KEY || "";
   if (!key) {
-    throw new Error(
-      `CMC_API_KEY is missing — required for ${baseSymbol} (same path as ONDO/TX)`
-    );
+    throw new Error(`CMC_API_KEY is missing — required for ${baseSymbol} fallback`);
   }
   const cmcRes = await fetch(`${CMC_QUOTE_URL}?symbol=${encodeURIComponent(baseSymbol)}`, {
     headers: { "X-CMC_PRO_API_KEY": key },
@@ -111,33 +181,46 @@ async function fetchPriceFromCoinsPh(phpSymbol: string): Promise<number> {
   return price;
 }
 
+/**
+ * Current price in PHP for a monitored symbol (e.g. SOLPHP).
+ *
+ * Order:
+ * 1. Bitget SPOT USDT last × live USD→PHP (primary — cron / Spot / 3h)
+ * 2. CoinMarketCap USD × USD→PHP
+ * 3. Coins.ph PHP pair (last resort)
+ */
 export async function fetchPrice(symbol: string): Promise<number> {
   const raw = (symbol || "").trim().toUpperCase();
   const phpSymbol = raw.endsWith("PHP") ? raw : `${raw}PHP`;
   const baseSymbol = phpSymbol.replace(/PHP$/, "") || raw;
 
-  // Prefer Coins.ph when the pair exists; CMC only for known non-pair / fallback bases
-  if (CMC_FALLBACK_BASES.has(baseSymbol)) {
-    try {
-      return await fetchPriceFromCoinsPh(phpSymbol);
-    } catch (coinsErr) {
-      try {
-        return await fetchPriceFromCmc(baseSymbol);
-      } catch (cmcErr) {
-        throw new Error(
-          `${baseSymbol} price failed. Coins.ph: ${(coinsErr as Error).message}. CMC: ${(cmcErr as Error).message}`
-        );
-      }
-    }
+  const errors: string[] = [];
+
+  try {
+    return await fetchPriceFromBitgetPhp(phpSymbol);
+  } catch (e) {
+    errors.push(`Bitget: ${(e as Error).message}`);
   }
 
-  return fetchPriceFromCoinsPh(phpSymbol);
+  try {
+    return await fetchPriceFromCmc(baseSymbol);
+  } catch (e) {
+    errors.push(`CMC: ${(e as Error).message}`);
+  }
+
+  try {
+    return await fetchPriceFromCoinsPh(phpSymbol);
+  } catch (e) {
+    errors.push(`Coins.ph: ${(e as Error).message}`);
+  }
+
+  throw new Error(`${phpSymbol} price failed. ${errors.join(" · ")}`);
 }
 
 /**
  * Fetches current prices for every symbol the exchange lists. Useful as a
- * fallback / for debugging, but the cron job uses fetchPrice() per symbol so
- * a single failing symbol doesn't block the rest.
+ * fallback / for debugging. Prefer fetchPrice() in cron so one failing
+ * symbol does not block the rest.
  */
 export async function fetchAllPrices(): Promise<CoinsTickerResponse[]> {
   const res = await fetch(TICKER_PRICE_URL, { cache: "no-store" });
