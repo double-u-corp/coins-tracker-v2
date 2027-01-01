@@ -1,4 +1,5 @@
 import { BUDGET_USDT, planTrade, type PlanResult, type Range } from "./positionSize";
+import { GROUP_LABEL, groupOf, peerHardGate, type CoinGroup, type GroupBreadth } from "./coinGroups";
 import type { TrendShort } from "./trendAge";
 
 export type Candle1H = { open: number; high: number; low: number; close: number; ts: number };
@@ -17,6 +18,7 @@ export type CoinSnap = {
   support30?: { low: number; distPct: number; near: boolean; at: boolean } | null;
   /** 1H price above SMA20 and close (bullish pullback / imminent touch from above). */
   sma20touch?: { sma20: number; distPct: number; near: boolean; touching: boolean; smaUp: boolean } | null;
+  peerGroup?: CoinGroup;
 };
 export type SummaryInput = {
   moodLabel: string;
@@ -29,6 +31,7 @@ export type SummaryInput = {
   sources?: Source[]; // when each kind of data was loaded, and whether it was fresh enough to use
   active?: ActiveIdea[]; // earlier ideas still being monitored: they are not suggested again
   staleLimit?: string; // how old counts as old, in words: "this run" or "15 minutes"
+  peerGroups?: GroupBreadth[]; // 15m breadth by default coin group (hard gates + note)
 };
 export type Source = { name: string; at: number | null; fresh: boolean; used: boolean };
 type Plan = Extract<PlanResult, { ok: true }>;
@@ -193,6 +196,10 @@ export function buildSummary(i: SummaryInput): Summary {
         // Skip late entries in the same direction — small-profit targets rarely work there
         if (sameWay && tr.stage === "LATE") { skipped.push(`${c.name}: 1H move is already LATE (${tr.short})`); continue; }
       }
+      // Peer-group hard gate: own cluster clearly against this side → no idea
+      const cg = c.peerGroup ?? groupOf(c.name, c.symbol);
+      const peer = peerHardGate(cg, side, i.peerGroups ?? []);
+      if (!peer.ok) { skipped.push(`${c.name}: ${peer.reason}`); continue; }
       // Prefer coins with a fresh book; skip when book data is absent (soft: still allow tier 1 with a warn if none have books)
       const momentum = c.hourPct == null ? 0 : side === "LONG" ? c.hourPct : -c.hourPct;
       const labelPts = rank(c.labels.m15) + rank(c.labels.h1);
@@ -249,6 +256,12 @@ export function buildSummary(i: SummaryInput): Summary {
       if (!c.book && tier === 1) tier = 2;
       // Catalyst + no support context: not "ready" for top tier
       if (c.flaggedConfirmed && !(c.support30?.at || c.support30?.near) && tier === 1) tier = 2;
+      // Peer agreement boost
+      const ownG = (i.peerGroups ?? []).find((g) => g.group === cg);
+      if (ownG && ownG.side === (side === "LONG" ? "bullish" : "bearish")) {
+        pts += 1;
+        why.push(`${GROUP_LABEL[cg]} peers ${ownG.side}`);
+      }
       // SMA20 under price and about to touch: constructive for LONG only
       if (c.sma20touch && (c.sma20touch.near || c.sma20touch.touching)) {
         if (side === "LONG") {
@@ -384,6 +397,16 @@ export function buildSummary(i: SummaryInput): Summary {
       else md.push("**Touching from above:** none.");
       if (smaNear.length) md.push("**Near from above:** " + smaNear.slice(0, 8).map((c) => `${c.name} (+${c.sma20touch!.distPct.toFixed(2)}%${c.sma20touch!.smaUp ? ", rising" : ""})`).join("; ") + (smaNear.length > 8 ? "…" : "."));
       else md.push("**Near from above:** none.");
+    }
+
+    md.push("## Peer flow");
+    if (!(i.peerGroups && i.peerGroups.length)) {
+      md.push("No peer-flow scan in this run. Default groups still apply on the next **Run all** (Peer flow step).");
+    } else {
+      md.push("15m label breadth by sector. **Hard gate:** if a coin’s voting group is clearly against the idea side, that coin is not suggested. RWA / other do not vote.");
+      for (const g of i.peerGroups) {
+        md.push(`- **${GROUP_LABEL[g.group]}**: ${g.side} · ${g.bull} bull / ${g.bear} bear / ${g.mixed} flat (n=${g.n})`);
+      }
     }
 
     if (i.sources?.length) {

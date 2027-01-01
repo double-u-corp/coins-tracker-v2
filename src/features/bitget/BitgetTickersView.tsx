@@ -6,6 +6,7 @@ import BitgetBookPanel from "./BitgetBookPanel";
 import BitgetCatalystPanel, { computeFlags } from "./BitgetCatalystPanel";
 import BitgetSupport30Panel from "./BitgetSupport30Panel";
 import BitgetSma20Panel from "./BitgetSma20Panel";
+import BitgetPeerFlowPanel from "./BitgetPeerFlowPanel";
 import BitgetSizePanel from "./BitgetSizePanel";
 import { NO_BIAS, trendLine } from "@/lib/trendAge";
 import BitgetSummaryPanel from "./BitgetSummaryPanel";
@@ -14,7 +15,7 @@ import CardSignal, { labelOf, withStreak, type SignalResult } from "./BitgetCard
 const STORAGE_KEY = "bitget-tickers-v1";
 const SIGNAL_KEY = "bitget-signals-v1";
 // Order the "Run all" button works through, one after another to stay inside Bitget's rate limits
-const STAGES = [["prices", "Prices & signals"], ["flow", "Buyers vs sellers"], ["movers", "15m movers"], ["book", "Order book"], ["news", "Catalysts"], ["support30", "30-day support"], ["sma20", "SMA20 touch"], ["summary", "Run summary"]] as const;
+const STAGES = [["prices", "Prices & signals"], ["flow", "Buyers vs sellers"], ["movers", "15m movers"], ["book", "Order book"], ["news", "Catalysts"], ["support30", "30-day support"], ["sma20", "SMA20 touch"], ["peers", "Peer flow"], ["summary", "Run summary"]] as const;
 const WHALE_KEY = "bitget-whale-v1";
 type WhaleSet = { m15: number | null; h1: number | null; h4: number | null };
 type Whale = { cur: WhaleSet & { at: number }; prev: WhaleSet | null };
@@ -306,6 +307,16 @@ export default function BitgetTickersView() {
       }
     } catch {
       lines.push("SMA20 touch: could not read data");
+    }
+    try {
+      const s = JSON.parse(localStorage.getItem("bitget-peerflow-v1") || "null") as { groups?: { group: string; side: string; bull: number; bear: number; n: number }[] } | null;
+      const gs = (s?.groups ?? []).filter((g) => ["btc", "eth", "l1", "ai", "defi", "payments", "meme"].includes(g.group));
+      const decided = gs.filter((g) => g.side !== "mixed");
+      if (!gs.length) lines.push("Peer flow: no group data");
+      else if (!decided.length) lines.push("Peer flow: all groups mixed on 15m");
+      else lines.push("Peer flow: " + decided.map((g) => `${g.group} ${g.side} (${g.bull}/${g.bear})`).join("; "));
+    } catch {
+      lines.push("Peer flow: could not read data");
     }
     return lines;
   };
@@ -645,6 +656,8 @@ export default function BitgetTickersView() {
       <BitgetSupport30Panel coins={rows.filter((r) => r.available).map((r) => ({ name: r.name, symbol: r.bitgetSymbol }))} autoRun={stage === "support30"} onAutoDone={() => advance("support30")} />
 
       <BitgetSma20Panel coins={rows.filter((r) => r.available).map((r) => ({ name: r.name, symbol: r.symbol, lastPrice: r.lastPrice }))} signals={signals} autoRun={stage === "sma20"} onAutoDone={() => advance("sma20")} />
+
+      <BitgetPeerFlowPanel coins={rows.filter((r) => r.available).map((r) => ({ name: r.name, symbol: r.symbol }))} signals={signals} autoRun={stage === "peers"} onAutoDone={() => advance("peers")} />
 
       <BitgetSummaryPanel rows={rows} signals={signals} mood={{ label: mood.label, frames: mood.frames }} whale={whale ? { m15: whale.cur.m15, h1: whale.cur.h1, at: whale.cur.at } : null} pricesAt={fetchedAt ? Date.parse(fetchedAt) : null} since={stage ? runStart ?? undefined : undefined} autoRun={stage === "summary"} onAutoDone={() => {
         setRunRecap(buildRunRecap());

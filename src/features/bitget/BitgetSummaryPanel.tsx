@@ -5,6 +5,7 @@ import { checkLevels, simulateIdea, type Sim } from "@/lib/trackIdea";
 import { buildTrendSection, trendLine, type TrendShort } from "@/lib/trendAge";
 import { labelOf, type SignalResult } from "./BitgetCardSignal";
 import { computeFlags } from "./BitgetCatalystPanel";
+import { groupOf, type GroupBreadth } from "@/lib/coinGroups";
 
 const KEY = "bitget-summary-v1";
 const MAX_NOTES = 10;
@@ -887,6 +888,10 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
     const smaAt = savedSma?.at ?? null;
     const smaFresh = smaAt != null && smaAt >= cutoff;
     const smaMap = new Map((savedSma?.rows ?? []).map((x) => [x.name, x]));
+    const savedPeers = read<{ at?: number; groups?: GroupBreadth[] }>("bitget-peerflow-v1");
+    const peerAt = savedPeers?.at ?? null;
+    const peerFresh = peerAt != null && peerAt >= cutoff;
+    const peerGroups = savedPeers?.groups ?? [];
     const sources: Source[] = [
       { name: "Prices", at: pricesAt, fresh: pricesAt != null && pricesAt >= cutoff, used: true },
       { name: "Signals", at: signalsAt, fresh: signalsAt != null && signalsAt >= cutoff, used: true },
@@ -894,6 +899,7 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
       { name: "BTC whale flow", at: whale?.at ?? null, fresh: whaleFresh, used: whaleFresh },
       { name: "30-day support", at: supportAt, fresh: supportFresh, used: supportFresh || supportMap.size > 0 },
       { name: "SMA20 touch", at: smaAt, fresh: smaFresh, used: smaFresh || smaMap.size > 0 },
+      { name: "Peer flow", at: peerAt, fresh: peerFresh, used: peerFresh || peerGroups.length > 0 },
     ];
     const size = read<{ lev?: string; custom?: string; mode?: string }>("bitget-size-v1");
     const leverage = size?.lev === "custom" ? Number(size.custom) || 20 : Number(size?.lev) || 20;
@@ -923,6 +929,7 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
           if (!s) return null;
           return { sma20: s.sma20, distPct: s.distPct, near: !!s.near, touching: !!s.touching, smaUp: !!s.smaUp };
         })(),
+        peerGroup: groupOf(r.name, r.bitgetSymbol || r.symbol),
       };
     });
     const btcRow = rows.find((r) => r.bitgetSymbol === "BTCUSDT");
@@ -933,7 +940,7 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
       moodLabel: mood.label,
       btc: a15 ? { m15Pct: a15.open ? (a15.close / a15.open - 1) * 100 : null, hourPct: a15.chg4 ?? null, dir15: a15.direction, dir1h: t?.["1H"]?.direction ?? null } : null,
       breadth15: f15 ? { bull: f15.bull, bear: f15.bear, n: f15.bull + f15.bear + f15.mixed } : null,
-      whale: whaleFresh && whale ? { m15: whale.m15, h1: whale.h1 } : null, sources, priceAt: pricesAt ?? undefined, trendMd: buildTrendSection(rows, signals), active: [...activeMap.values()], staleLimit: since ? "this run" : "15 minutes", coins, leverage, mode: size?.mode === "cross" ? "cross" : "isolated",
+      whale: whaleFresh && whale ? { m15: whale.m15, h1: whale.h1 } : null, sources, priceAt: pricesAt ?? undefined, trendMd: buildTrendSection(rows, signals), active: [...activeMap.values()], staleLimit: since ? "this run" : "15 minutes", coins, leverage, mode: size?.mode === "cross" ? "cross" : "isolated", peerGroups,
     });
     const next = [{ id: Date.now(), at: Date.now(), lean: s.lean, text: s.text, ideas: s.tracked }, ...notesRef.current].slice(0, MAX_NOTES);
     save(next);
