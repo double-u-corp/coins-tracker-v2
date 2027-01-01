@@ -175,38 +175,49 @@ export function buildSummary(i: SummaryInput): Summary {
       .filter((a) => a.status === "LOSE" && now - a.at < 6 * 36e5)
       .map((a) => `${a.name}|${a.side}`)
   );
-  if (lean !== "mixed") {
+
+  /**
+   * Score lean ideas for one side. When groupFilter is set (mixed market),
+   * only coins in that peer group are considered — so L1 can be short while
+   * defi is long even if overall lean is mixed.
+   */
+  const scoreIdeasForSide = (side: "LONG" | "SHORT", groupFilter: CoinGroup | null, tag: string): (Idea & { pts: number })[] => {
     const other = side === "LONG" ? "SHORT" : "LONG";
     const rank = (l: string) => (l === side ? 2 : l === `MONITOR ${side}` ? 1 : 0);
     const opposed = (l: string) => l === other || l === `MONITOR ${other}`;
     const aligned = side === "LONG" ? "Bullish" : "Bearish";
     const scored: (Idea & { pts: number })[] = [];
+    const btcAgainstSide =
+      lean === "bullish" ? d15 === "Bearish" || d1h === "Bearish"
+      : lean === "bearish" ? d15 === "Bullish" || d1h === "Bullish"
+      : false;
+
     for (const c of i.coins) {
       if (c.price == null || !c.labels.m15) continue;
+      const cg = c.peerGroup ?? groupOf(c.name, c.symbol);
+      if (groupFilter != null && cg !== groupFilter) continue;
+
       if ((i.active ?? []).some((a) => a.name === c.name && a.side === side && a.status !== "LOSE" && a.status !== "WIN" && a.status !== "BREAK EVEN")) continue;
       if (recentLose.has(`${c.name}|${side}`)) { skipped.push(`${c.name}: lost on this side within 6 hours`); continue; }
       if (opposed(c.labels.m15) || opposed(c.labels.h1)) continue;
-      // A big rejection wick that points the other way just printed on this coin
       const rejected = hammers.find((w) => w.name === c.name && w.side !== side);
       if (rejected) { skipped.push(`${c.name}: a ${rejected.pattern} just formed on ${rejected.tf}, which points the other way`); continue; }
       if (c.rsi1h != null && ((side === "LONG" && c.rsi1h >= 70) || (side === "SHORT" && c.rsi1h <= 30))) { skipped.push(`${c.name}: 1H RSI ${c.rsi1h.toFixed(0)} is already stretched`); continue; }
       const tr = c.trend1h ?? null;
       if (tr) {
         const sameWay = (side === "LONG") === (tr.side === "bullish");
-        // Skip late entries in the same direction — small-profit targets rarely work there
         if (sameWay && tr.stage === "LATE") { skipped.push(`${c.name}: 1H move is already LATE (${tr.short})`); continue; }
       }
-      // Peer-group hard gate: own cluster clearly against this side → no idea
-      const cg = c.peerGroup ?? groupOf(c.name, c.symbol);
       const peer = peerHardGate(cg, side, i.peerGroups ?? []);
       if (!peer.ok) { skipped.push(`${c.name}: ${peer.reason}`); continue; }
-      // Prefer coins with a fresh book; skip when book data is absent (soft: still allow tier 1 with a warn if none have books)
+
       const momentum = c.hourPct == null ? 0 : side === "LONG" ? c.hourPct : -c.hourPct;
       const labelPts = rank(c.labels.m15) + rank(c.labels.h1);
-      // Tier 1: labels agree. Tier 2: no label yet but the indicators agree or price is moving that way. Tier 3: nothing against it.
       let tier: 1 | 2 | 3 = labelPts > 0 ? 1 : c.dir1h === aligned || c.dir15 === aligned || momentum >= 0.3 ? 2 : 3;
       let pts = tier === 1 ? labelPts + (rank(c.labels.h4) > 0 ? 1 : 0) : momentum;
-      const why = tier === 1 ? [`15m ${c.labels.m15}, 1H ${c.labels.h1 || "n/a"}, 4H ${c.labels.h4 || "n/a"}`] : [`no confirmed label yet (15m ${c.labels.m15}, 1H ${c.labels.h1 || "n/a"}); last hour ${c.hourPct == null ? "n/a" : sign(c.hourPct)}`];
+      const why = tier === 1
+        ? [`15m ${c.labels.m15}, 1H ${c.labels.h1 || "n/a"}, 4H ${c.labels.h4 || "n/a"}`, tag]
+        : [`no confirmed label yet (15m ${c.labels.m15}, 1H ${c.labels.h1 || "n/a"}); last hour ${c.hourPct == null ? "n/a" : sign(c.hourPct)}`, tag];
       const warn: string[] = [];
       if (c.book) {
         const mine = side === "LONG" ? c.book.bidsPct : 100 - c.book.bidsPct;
@@ -220,8 +231,7 @@ export function buildSummary(i: SummaryInput): Summary {
           why.push(`recent trades ${c.book.fillsBuyPct.toFixed(0)}% buys`);
         }
       } else warn.push("no fresh order book data");
-      // BTC against the lean: only keep strong (tier 1) ideas with book support
-      if (btcAgainst) {
+      if (btcAgainstSide) {
         if (tier > 1 || !c.book) { skipped.push(`${c.name}: BTC short-term direction is against this lean`); continue; }
         warn.push("BTC 15m/1H is against the market lean — tighter risk");
         pts -= 1;
@@ -235,7 +245,6 @@ export function buildSummary(i: SummaryInput): Summary {
         if (tier === 1) tier = 2;
         pts -= 1;
       }
-      // 30-day support: favor LONGs near the low in a weak tape; avoid SHORTs sitting on the floor
       if (c.support30) {
         const s = c.support30;
         if (side === "LONG" && (s.at || s.near)) {
@@ -252,17 +261,13 @@ export function buildSummary(i: SummaryInput): Summary {
       }
       const plan = planTrade({ budgetUsdt: BUDGET_USDT, leverage: i.leverage, entry: c.price, dir: side, atr: c.atr1h, candle: c.candle, mode: i.mode });
       if (!plan.ok) { skipped.push(`${c.name}: ${plan.error}`); continue; }
-      // Prefer fresh book: demote tier when book is missing
       if (!c.book && tier === 1) tier = 2;
-      // Catalyst + no support context: not "ready" for top tier
       if (c.flaggedConfirmed && !(c.support30?.at || c.support30?.near) && tier === 1) tier = 2;
-      // Peer agreement boost
       const ownG = (i.peerGroups ?? []).find((g) => g.group === cg);
       if (ownG && ownG.side === (side === "LONG" ? "bullish" : "bearish")) {
         pts += 1;
         why.push(`${GROUP_LABEL[cg]} peers ${ownG.side}`);
       }
-      // SMA20 under price and about to touch: constructive for LONG only
       if (c.sma20touch && (c.sma20touch.near || c.sma20touch.touching)) {
         if (side === "LONG") {
           pts += c.sma20touch.touching ? 2 : 1;
@@ -279,9 +284,36 @@ export function buildSummary(i: SummaryInput): Summary {
       }
       scored.push({ name: c.name, side, tier, why, warn, trend: tr?.short ?? null, plan, pts });
     }
-    // Best tier first, so a weaker match only fills the list when fewer than three coins pass the strict checks
-    ideas.push(...scored.sort((a, b) => a.tier - b.tier || b.pts - a.pts).slice(0, 3));
+    return scored;
+  };
+
+  const allScored: (Idea & { pts: number })[] = [];
+  if (lean !== "mixed") {
+    // Market has a clear lean: ideas follow that side for all coins
+    allScored.push(...scoreIdeasForSide(side, null, `market lean ${lean}`));
+  } else {
+    // Overall mixed: still allow ideas when a peer *group* is clearly one-sided
+    // e.g. Alt L1 bearish while DeFi mixed → only L1 SHORTs may appear
+    const peers = i.peerGroups ?? [];
+    for (const g of peers) {
+      if (g.side === "mixed") continue;
+      if (g.group === "rwa" || g.group === "other") continue;
+      if (g.bull + g.bear < 2) continue;
+      const gSide: "LONG" | "SHORT" = g.side === "bullish" ? "LONG" : "SHORT";
+      allScored.push(
+        ...scoreIdeasForSide(gSide, g.group, `peer group ${GROUP_LABEL[g.group]} ${g.side}`),
+      );
+    }
   }
+  // Dedupe by name+side (keep best tier/pts), then top 3
+  const best = new Map<string, Idea & { pts: number }>();
+  for (const d of allScored) {
+    const k = `${d.name}|${d.side}`;
+    const prev = best.get(k);
+    if (!prev || d.tier < prev.tier || (d.tier === prev.tier && d.pts > prev.pts)) best.set(k, d);
+  }
+  ideas.push(...[...best.values()].sort((a, b) => a.tier - b.tier || b.pts - a.pts).slice(0, 3));
+
   const md: string[] = [];
   const entryOf = (name: string) => i.coins.find((c) => c.name === name)!.price!;
   if (!i.btc && !i.coins.some((c) => c.labels.m15)) {
@@ -316,21 +348,25 @@ export function buildSummary(i: SummaryInput): Summary {
         );
       }
     }
-    if (lean === "mixed") md.push("**Plan:** no clear lean, so no long-only or short-only plan. Wait for the next run.");
-    else {
+    if (lean === "mixed") {
+      md.push("**Plan:** no single market lean. Ideas (if any) come only from **peer groups** that are clearly one-sided (e.g. Alt L1 bearish while DeFi is mixed).");
+    } else {
       md.push(lean === "bullish" ? "**Plan:** long trades only. In the order book, look for more buy orders than sell orders." : "**Plan:** short trades only, or stay out. In the order book, look for more sell orders than buy orders.");
-      md.push(`## Trade ideas: ${side.toLowerCase()}`);
-      if (!ideas.length) md.push("No coin passes the basic checks right now. Wait.");
-      else {
-        md.push(`Sized by the calculator: ${BUDGET_USDT} USDT margin at ${i.leverage}x ${i.mode}.${ideas.length < 3 ? ` Only ${ideas.length} coin${ideas.length === 1 ? "" : "s"} pass the basic checks, so fewer than three ideas.` : ""}`);
-        ideas.forEach((d, n) => {
-          md.push(`### ${n + 1}. ${d.name}: ${d.side} (${d.tier === 1 ? "strong match" : d.tier === 2 ? "weaker match" : "weakest match"})`);
-          md.push(`- **Why:** ${d.why.join("; ")}`, ...(d.trend ? [`- **Trend age (1H):** ${d.trend}`] : []), ...planLines(d.plan, entryOf(d.name), i.leverage, i.mode));
-          if (d.warn.length) md.push(`- **Note:** ${d.warn.join("; ")}`);
-        });
-      }
-      if (skipped.length) md.push(`**Skipped:** ${skipped.slice(0, 4).join("; ")}.`);
     }
+    md.push(lean === "mixed" ? "## Trade ideas (by peer group)" : `## Trade ideas: ${side.toLowerCase()}`);
+    if (!ideas.length) {
+      md.push(lean === "mixed"
+        ? "No coin passed the checks under a clear peer-group side. Wait, or wait until a group (L1, DeFi, …) shows a strong 15m lean."
+        : "No coin passes the basic checks right now. Wait.");
+    } else {
+      md.push(`Sized by the calculator: ${BUDGET_USDT} USDT margin at ${i.leverage}x ${i.mode}.${ideas.length < 3 ? ` Only ${ideas.length} coin${ideas.length === 1 ? "" : "s"} pass the basic checks, so fewer than three ideas.` : ""}`);
+      ideas.forEach((d, n) => {
+        md.push(`### ${n + 1}. ${d.name}: ${d.side} (${d.tier === 1 ? "strong match" : d.tier === 2 ? "weaker match" : "weakest match"})`);
+        md.push(`- **Why:** ${d.why.join("; ")}`, ...(d.trend ? [`- **Trend age (1H):** ${d.trend}`] : []), ...planLines(d.plan, entryOf(d.name), i.leverage, i.mode));
+        if (d.warn.length) md.push(`- **Note:** ${d.warn.join("; ")}`);
+      });
+    }
+    if (skipped.length) md.push(`**Skipped:** ${skipped.slice(0, 4).join("; ")}.`);
 
     md.push("## Candle patterns");
     md.push("The name depends on what came before the candle. After a fall, the **hammer** and the **inverted hammer** point up, so they are **LONG** ideas. After a rise, the **hanging man** and the **shooting star** point down, so they are **SHORT** ideas. A hammer and a hanging man have a small body at the top and a long lower wick. An inverted hammer and a shooting star have a small body at the bottom and a long upper wick. Patterns start as **WATCH only** — press **Check results** to see if a later candle of that timeframe has closed past the confirm level. Only then is the idea ready to enter and tracked for SL / TP.");
