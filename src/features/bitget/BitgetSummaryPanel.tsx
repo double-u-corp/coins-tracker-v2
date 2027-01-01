@@ -5,7 +5,7 @@ import { checkLevels, simulateIdea, type Sim } from "@/lib/trackIdea";
 import { buildTrendSection, trendLine, type TrendShort } from "@/lib/trendAge";
 import { labelOf, type SignalResult } from "./BitgetCardSignal";
 import { computeFlags } from "./BitgetCatalystPanel";
-import { groupOf, type GroupBreadth } from "@/lib/coinGroups";
+import { groupOf as peerGroupOf, type GroupBreadth } from "@/lib/coinGroups";
 
 const KEY = "bitget-summary-v1";
 const MAX_NOTES = 10;
@@ -50,7 +50,7 @@ const dt = (t: number) => new Date(t).toLocaleString([], { month: "short", day: 
 const isFinal = (r?: Result) => !!r && r.status !== "OPEN" && !r.running;
 const isWatch = (t: TrackedIdea) => t.kind === "hammer" && t.confirmed === false;
 const isArmed = (t: TrackedIdea) => t.kind !== "hammer" || t.confirmed === true;
-const groupOf = (t: TrackedIdea) => (t.kind === "hammer" ? `${t.group} (${t.confirmed ? "confirmed" : "watch"})` : t.group);
+const ideaGroupOf = (t: TrackedIdea) => (t.kind === "hammer" ? `${t.group} (${t.confirmed ? "confirmed" : "watch"})` : t.group);
 
 /** Live 1H structure for a coin — used to offer entry presets and rebuild SL / TP from S/R. */
 type EntryCtx = {
@@ -929,7 +929,7 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
           if (!s) return null;
           return { sma20: s.sma20, distPct: s.distPct, near: !!s.near, touching: !!s.touching, smaUp: !!s.smaUp };
         })(),
-        peerGroup: groupOf(r.name, r.bitgetSymbol || r.symbol),
+        peerGroup: peerGroupOf(r.name, r.bitgetSymbol || r.symbol),
       };
     });
     const btcRow = rows.find((r) => r.bitgetSymbol === "BTCUSDT");
@@ -1110,8 +1110,8 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
 
   // Win, break-even and lose counts for each kind of idea, so you can see which rules work
   const buildStats = (list: TrackedIdea[]) =>
-    [...new Set(list.filter((t) => t.result).map(groupOf))].map((g) => {
-      const items = list.filter((t) => t.result && groupOf(t) === g);
+    [...new Set(list.filter((t) => t.result).map(ideaGroupOf))].map((g) => {
+      const items = list.filter((t) => t.result && ideaGroupOf(t) === g);
       const count = (f: (t: TrackedIdea) => boolean) => items.filter(f).length;
       const closed = items.filter((t) => isFinal(t.result) || t.result?.running);
       return {
@@ -1134,7 +1134,7 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
     const rowsMd = allIdeas.map((t) => {
       const r = t.result;
       const out = !r ? "not checked" : r.status === "BREAK EVEN" && r.running ? "BREAK EVEN (still monitoring)" : r.status;
-      return `| ${new Date(t.at).toLocaleString()} | ${t.name} | ${t.side} | ${groupOf(t)} | ${t.reversed ? "yes" : "no"} | ${t.edited ? "yes" : "no"} | ${px(t.entry)} | ${px(t.sl)} | ${px(t.tp1)} | ${px(t.tp)} | ${out} | ${r ? r.r.toFixed(1) : ""} | ${r?.ambiguous ? "two levels in one candle" : ""}${r?.partial ? " partial data" : ""} |`;
+      return `| ${new Date(t.at).toLocaleString()} | ${t.name} | ${t.side} | ${ideaGroupOf(t)} | ${t.reversed ? "yes" : "no"} | ${t.edited ? "yes" : "no"} | ${px(t.entry)} | ${px(t.sl)} | ${px(t.tp1)} | ${px(t.tp)} | ${out} | ${r ? r.r.toFixed(1) : ""} | ${r?.ambiguous ? "two levels in one candle" : ""}${r?.partial ? " partial data" : ""} |`;
     });
     const md = [
       "## Bitget trade idea results",
@@ -1455,7 +1455,7 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
                           </button>
                           {on && (
                             <div className="mt-1 flex flex-col gap-1">
-                              {entries.filter((e) => groupOf(e.t) === x.g).map(({ n, t }) => (
+                              {entries.filter((e) => ideaGroupOf(e.t) === x.g).map(({ n, t }) => (
                                 <Outcome
                                   key={t.id}
                                   t={t}

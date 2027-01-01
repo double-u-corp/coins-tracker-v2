@@ -1,5 +1,5 @@
 import { BUDGET_USDT, planTrade, type PlanResult, type Range } from "./positionSize";
-import { GROUP_LABEL, groupOf, peerHardGate, type CoinGroup, type GroupBreadth } from "./coinGroups";
+import { GROUP_LABEL, groupOf, peerHardGate, type CoinGroup, type GroupBreadth } from "@/lib/coinGroups";
 import type { TrendShort } from "./trendAge";
 
 export type Candle1H = { open: number; high: number; low: number; close: number; ts: number };
