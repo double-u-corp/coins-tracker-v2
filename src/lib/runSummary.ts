@@ -483,6 +483,5 @@ export function buildSummary(i: SummaryInput): Summary {
     id: `${at}-${d.name}-lean`, name: d.name, symbol: find(d.name).symbol, kind: "lean", group: `lean, ${d.tier === 1 ? "strong" : d.tier === 2 ? "weaker" : "weakest"} match`, side: d.side,
     entry: find(d.name).price!, sl: mid(d.plan.sl), tp1: mid(d.plan.tp1), tp: mid(d.plan.tp), be: d.plan.breakEven, at, confirmed: null,
   }));
-  return { lean, score, reasons, ideas, hammers: [], tracked, skipped, text: md.join("
-") };
+  return { lean, score, reasons, ideas, hammers: [], tracked, skipped, text: md.join("\n") };
 }
