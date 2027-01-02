@@ -1,5 +1,5 @@
 import { BUDGET_USDT, planTrade, type PlanResult, type Range } from "./positionSize";
-import { GROUP_LABEL, IDEA_GROUPS, groupOf, peerHardGate, type CoinGroup, type GroupBreadth } from "@/lib/coinGroups";
+import { GROUP_LABEL, IDEA_GROUPS, BTC_LED_GROUPS, OWN_LEAN_GROUPS, groupOf, peerHardGate, type CoinGroup, type GroupBreadth } from "@/lib/coinGroups";
 import type { TrendShort } from "./trendAge";
 
 export type Candle1H = { open: number; high: number; low: number; close: number; ts: number };
@@ -32,7 +32,10 @@ export type SummaryInput = {
   active?: ActiveIdea[]; // earlier ideas still being monitored: they are not suggested again
   staleLimit?: string; // how old counts as old, in words: "this run" or "15 minutes"
   peerGroups?: GroupBreadth[]; // 15m breadth by default coin group (hard gates + note)
+  /** Per-group estimated buy pressure from buyers-vs-sellers flow (last 15m / 1H). */
+  groupFlow?: { group: CoinGroup; buyPct15: number | null; buyPct1h: number | null; side: "bullish" | "bearish" | "mixed" }[];
 };
+
 export type Source = { name: string; at: number | null; fresh: boolean; used: boolean };
 type Plan = Extract<PlanResult, { ok: true }>;
 export type Idea = { name: string; side: "LONG" | "SHORT"; tier: 1 | 2 | 3; why: string[]; warn: string[]; trend: string | null; plan: Plan };
@@ -181,15 +184,21 @@ export function buildSummary(i: SummaryInput): Summary {
    * only coins in that peer group are considered — so L1 can be short while
    * defi is long even if overall lean is mixed.
    */
-  const scoreIdeasForSide = (side: "LONG" | "SHORT", groupFilter: CoinGroup | null, tag: string): (Idea & { pts: number })[] => {
+  const scoreIdeasForSide = (
+    side: "LONG" | "SHORT",
+    groupFilter: CoinGroup | null,
+    tag: string,
+    opts: { applyBtcGate: boolean } = { applyBtcGate: true },
+  ): (Idea & { pts: number })[] => {
     const other = side === "LONG" ? "SHORT" : "LONG";
     const rank = (l: string) => (l === side ? 2 : l === `MONITOR ${side}` ? 1 : 0);
     const opposed = (l: string) => l === other || l === `MONITOR ${other}`;
     const aligned = side === "LONG" ? "Bullish" : "Bearish";
     const scored: (Idea & { pts: number })[] = [];
+    // BTC conflict only hard-gates BTC-led groups (BTC + ALTS)
     const btcAgainstSide =
-      lean === "bullish" ? d15 === "Bearish" || d1h === "Bearish"
-      : lean === "bearish" ? d15 === "Bullish" || d1h === "Bullish"
+      opts.applyBtcGate && lean === "bullish" ? d15 === "Bearish" || d1h === "Bearish"
+      : opts.applyBtcGate && lean === "bearish" ? d15 === "Bullish" || d1h === "Bullish"
       : false;
 
     for (const c of i.coins) {
@@ -268,6 +277,17 @@ export function buildSummary(i: SummaryInput): Summary {
         pts += 1;
         why.push(`${GROUP_LABEL[cg]} peers ${ownG.side}`);
       }
+      const gf = (i.groupFlow ?? []).find((g) => g.group === cg);
+      if (gf && gf.side === (side === "LONG" ? "bullish" : "bearish")) {
+        pts += 1;
+        why.push(`${GROUP_LABEL[cg]} group flow ${gf.side}${gf.buyPct1h != null ? ` (1H buy ${gf.buyPct1h.toFixed(0)}%)` : ""}`);
+      } else if (gf && gf.side !== "mixed" && gf.side !== (side === "LONG" ? "bullish" : "bearish")) {
+        warn.push(`${GROUP_LABEL[cg]} group flow is ${gf.side} — against this ${side}`);
+        pts -= 1;
+      }
+      if (!opts.applyBtcGate && lean !== "mixed" && ((lean === "bullish" && side === "SHORT") || (lean === "bearish" && side === "LONG"))) {
+        warn.push(`diverges from BTC/ALTS market lean (${lean})`);
+      }
       if (c.sma20touch && (c.sma20touch.near || c.sma20touch.touching)) {
         if (side === "LONG") {
           pts += c.sma20touch.touching ? 2 : 1;
@@ -288,23 +308,40 @@ export function buildSummary(i: SummaryInput): Summary {
   };
 
   const allScored: (Idea & { pts: number })[] = [];
+  const peers = i.peerGroups ?? [];
+  const flows = i.groupFlow ?? [];
+
+  /** Resolve a group's own side: peer labels first, else group flow (whale-style buy pressure). */
+  const groupOwnSide = (g: CoinGroup): "bullish" | "bearish" | "mixed" => {
+    const p = peers.find((x) => x.group === g);
+    if (p && p.side !== "mixed") return p.side;
+    const f = flows.find((x) => x.group === g);
+    if (f && f.side !== "mixed") return f.side;
+    return "mixed";
+  };
+
+  // --- BTC + ALTS: follow market lean (BTC is the leader) ---
   if (lean !== "mixed") {
-    // Market has a clear lean: ideas follow that side for all coins
-    allScored.push(...scoreIdeasForSide(side, null, `market lean ${lean}`));
+    allScored.push(...scoreIdeasForSide(side, "btc", `market lean ${lean} (BTC)`, { applyBtcGate: true }));
+    allScored.push(...scoreIdeasForSide(side, "alts", `market lean ${lean} (ALTS)`, { applyBtcGate: true }));
   } else {
-    // Overall mixed: still allow ideas when a peer *group* is clearly one-sided
-    // e.g. Alt L1 bearish while DeFi mixed → only L1 SHORTs may appear
-    const peers = i.peerGroups ?? [];
-    for (const g of peers) {
-      if (g.side === "mixed") continue;
-      // Need a decided side; n=1 groups can decide with 1 decisive label
-      if (g.bull + g.bear < 1) continue;
-      if (g.group === "alts" && g.bull + g.bear < 2 && g.n > 1) continue;
-      const gSide: "LONG" | "SHORT" = g.side === "bullish" ? "LONG" : "SHORT";
-      allScored.push(
-        ...scoreIdeasForSide(gSide, g.group, `peer group ${GROUP_LABEL[g.group]} ${g.side}`),
-      );
+    // Mixed market: ALTS/BTC ideas only if that group itself is clear
+    for (const g of BTC_LED_GROUPS) {
+      const gs = groupOwnSide(g);
+      if (gs === "mixed") continue;
+      const gSide: "LONG" | "SHORT" = gs === "bullish" ? "LONG" : "SHORT";
+      allScored.push(...scoreIdeasForSide(gSide, g, `group ${GROUP_LABEL[g]} ${gs}`, { applyBtcGate: false }));
     }
+  }
+
+  // --- AI / Quantum / Independent / Gold: always own lean (BTC is not their leader) ---
+  for (const g of OWN_LEAN_GROUPS) {
+    const gs = groupOwnSide(g);
+    if (gs === "mixed") continue;
+    const gSide: "LONG" | "SHORT" = gs === "bullish" ? "LONG" : "SHORT";
+    allScored.push(
+      ...scoreIdeasForSide(gSide, g, `own lean ${GROUP_LABEL[g]} ${gs}`, { applyBtcGate: false }),
+    );
   }
   // Dedupe by name+side, then top 3 *per primary group* (small groups may yield 1)
   type Scored = Idea & { pts: number; g: CoinGroup };
@@ -359,9 +396,23 @@ export function buildSummary(i: SummaryInput): Summary {
       }
     }
     if (lean === "mixed") {
-      md.push("**Plan:** no single market lean. Ideas (if any) come only from **peer groups** that are clearly one-sided (e.g. Alt L1 bearish while DeFi is mixed).");
+      md.push("**Plan:** no single BTC/ALTS lean. **ALTS** ideas only if the ALTS group is clear. **AI / Quantum / Independent / Gold** use their **own** group lean (labels or group flow), not BTC.");
     } else {
-      md.push(lean === "bullish" ? "**Plan:** long trades only. In the order book, look for more buy orders than sell orders." : "**Plan:** short trades only, or stay out. In the order book, look for more sell orders than buy orders.");
+      md.push(lean === "bullish"
+        ? "**Plan (BTC/ALTS):** long bias for BTC-led names. **AI / Quantum / Independent / Gold** may still short if their own group lean is bearish."
+        : "**Plan (BTC/ALTS):** short bias for BTC-led names. **AI / Quantum / Independent / Gold** may still long if their own group lean is bullish.");
+    }
+    // Divergences vs BTC lean
+    {
+      const divs: string[] = [];
+      for (const g of OWN_LEAN_GROUPS) {
+        const gs = groupOwnSide(g);
+        if (gs === "mixed" || lean === "mixed") continue;
+        if ((lean === "bullish" && gs === "bearish") || (lean === "bearish" && gs === "bullish")) {
+          divs.push(`${GROUP_LABEL[g]} ${gs}`);
+        }
+      }
+      if (divs.length) md.push(`**Divergences from BTC lean:** ${divs.join("; ")}.`);
     }
     md.push(lean === "mixed" ? "## Trade ideas (by peer group)" : `## Trade ideas: ${side.toLowerCase()}`);
     if (!ideas.length) {
@@ -458,13 +509,19 @@ export function buildSummary(i: SummaryInput): Summary {
     if (!(i.peerGroups && i.peerGroups.length)) {
       md.push("No peer-flow scan in this run. Press **Run all** (Peer flow step). Official groups: BTC · ALTS · Quantum · Independent · Gold.");
     } else {
-      md.push("15m breadth by official group. **ALTS** only counts toward general alt breadth. Quantum / Independent / Gold are separate. **Hard gate:** group clearly against the idea side → skip that coin. Trade ideas: up to **top 3 per group**.");
+      md.push("15m breadth by official group. **BTC/ALTS** follow market lean. **AI / Quantum / Independent / Gold** use own lean (labels + group flow). **Hard gate:** own group clearly against idea side → skip. Top **3 per group**.");
       const bullG = i.peerGroups.filter((g) => g.side === "bullish");
       const bearG = i.peerGroups.filter((g) => g.side === "bearish");
       const mixG = i.peerGroups.filter((g) => g.side === "mixed");
-      md.push("**Bullish groups:** " + (bullG.length ? bullG.map((g) => `${GROUP_LABEL[g.group]} (${g.bull}/${g.bear})`).join("; ") : "none") + ".");
-      md.push("**Bearish groups:** " + (bearG.length ? bearG.map((g) => `${GROUP_LABEL[g.group]} (${g.bull}/${g.bear})`).join("; ") : "none") + ".");
-      if (mixG.length) md.push("**Mixed groups:** " + mixG.map((g) => `${GROUP_LABEL[g.group]} (${g.bull}/${g.bear})`).join("; ") + ".");
+      md.push("**Bullish groups (labels):** " + (bullG.length ? bullG.map((g) => `${GROUP_LABEL[g.group]} (${g.bull}/${g.bear})`).join("; ") : "none") + ".");
+      md.push("**Bearish groups (labels):** " + (bearG.length ? bearG.map((g) => `${GROUP_LABEL[g.group]} (${g.bull}/${g.bear})`).join("; ") : "none") + ".");
+      if (mixG.length) md.push("**Mixed groups (labels):** " + mixG.map((g) => `${GROUP_LABEL[g.group]} (${g.bull}/${g.bear})`).join("; ") + ".");
+      if (i.groupFlow?.length) {
+        const fb = i.groupFlow.filter((g) => g.side === "bullish");
+        const fr = i.groupFlow.filter((g) => g.side === "bearish");
+        md.push("**Group flow 1H (est. buy pressure):** " + (i.groupFlow.map((g) => `${GROUP_LABEL[g.group]} ${g.buyPct1h == null ? "n/a" : g.buyPct1h.toFixed(0) + "% buy"} (${g.side})`).join("; ")));
+        if (fb.length || fr.length) md.push(`Flow lean: bullish ${fb.map((g) => GROUP_LABEL[g.group]).join(", ") || "none"}; bearish ${fr.map((g) => GROUP_LABEL[g.group]).join(", ") || "none"}.`);
+      }
     }
 
     if (i.sources?.length) {

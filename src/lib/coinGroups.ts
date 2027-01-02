@@ -13,6 +13,13 @@ export const VOTING_GROUPS: CoinGroup[] = ["alts"];
 /** Groups that can still produce group-scoped trade ideas when they have a clear side. */
 export const IDEA_GROUPS: CoinGroup[] = ["btc", "alts", "ai", "quantum", "independent", "gold"];
 
+/** Groups whose trade side follows BTC / market lean. */
+export const BTC_LED_GROUPS: CoinGroup[] = ["btc", "alts"];
+
+/** Groups with their own lean (no BTC hard gate on side choice). */
+export const OWN_LEAN_GROUPS: CoinGroup[] = ["ai", "quantum", "independent", "gold"];
+
+
 export const GROUP_LABEL: Record<CoinGroup, string> = {
   btc: "BTC (reference)",
   alts: "ALTS (general alts)",

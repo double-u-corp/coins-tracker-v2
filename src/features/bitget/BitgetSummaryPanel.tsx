@@ -892,6 +892,58 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
     const peerAt = savedPeers?.at ?? null;
     const peerFresh = peerAt != null && peerAt >= cutoff;
     const peerGroups = savedPeers?.groups ?? [];
+    // Group flow ("whale-style") from buyers-vs-sellers panel: recent buy share per official group
+    type FlowDays = Record<number, number[]>;
+    type FlowSaved = { at?: number; coins?: Record<string, FlowDays> };
+    const savedFlow = read<FlowSaved>("bitget-flow-v5");
+    const flowAt = savedFlow?.at ?? null;
+    const flowFresh = flowAt != null && flowAt >= cutoff - 60_000;
+    const groupFlow: { group: import("@/lib/coinGroups").CoinGroup; buyPct15: number | null; buyPct1h: number | null; side: "bullish" | "bearish" | "mixed" }[] = [];
+    if (savedFlow?.coins && rows.length) {
+      const now = Date.now();
+      const slotNow = Math.floor(((now - new Date(now).setHours(0, 0, 0, 0)) / 9e5)); // 15m index today — may be wrong across midnight; use last non-zero instead
+      const sumRecent = (days: FlowDays, nSlots: number): { buy: number; sell: number } => {
+        let buy = 0, sell = 0;
+        const entries = Object.entries(days).map(([ts, arr]) => ({ ts: Number(ts), arr })).sort((a, b) => b.ts - a.ts);
+        // Walk newest day first; each day has 96 slots of buy,sell pairs
+        let left = nSlots;
+        for (const { arr } of entries) {
+          for (let b = 95; b >= 0 && left > 0; b--) {
+            const bb = arr[2 * b] || 0, ss = arr[2 * b + 1] || 0;
+            if (bb + ss <= 0) continue;
+            buy += bb; sell += ss; left--;
+          }
+          if (left <= 0) break;
+        }
+        return { buy, sell };
+      };
+      const byG = new Map<string, { buy15: number; sell15: number; buy1h: number; sell1h: number; n: number }>();
+      for (const r of rows) {
+        if (!r.available) continue;
+        const g = peerGroupOf(r.name, r.bitgetSymbol || r.symbol);
+        const days = savedFlow.coins[r.name] || savedFlow.coins[r.symbol];
+        if (!days) continue;
+        const s15 = sumRecent(days, 1);
+        const s1h = sumRecent(days, 4);
+        const cur = byG.get(g) || { buy15: 0, sell15: 0, buy1h: 0, sell1h: 0, n: 0 };
+        cur.buy15 += s15.buy; cur.sell15 += s15.sell;
+        cur.buy1h += s1h.buy; cur.sell1h += s1h.sell;
+        cur.n += 1;
+        byG.set(g, cur);
+      }
+      for (const [g, v] of byG) {
+        const pct = (b: number, s: number) => (b + s > 0 ? (b / (b + s)) * 100 : null);
+        const buyPct15 = pct(v.buy15, v.sell15);
+        const buyPct1h = pct(v.buy1h, v.sell1h);
+        const use = buyPct1h ?? buyPct15;
+        let side: "bullish" | "bearish" | "mixed" = "mixed";
+        if (use != null) {
+          if (use >= 55) side = "bullish";
+          else if (use <= 45) side = "bearish";
+        }
+        groupFlow.push({ group: g as import("@/lib/coinGroups").CoinGroup, buyPct15, buyPct1h, side });
+      }
+    }
     const sources: Source[] = [
       { name: "Prices", at: pricesAt, fresh: pricesAt != null && pricesAt >= cutoff, used: true },
       { name: "Signals", at: signalsAt, fresh: signalsAt != null && signalsAt >= cutoff, used: true },
@@ -940,7 +992,7 @@ export default function BitgetSummaryPanel({ rows, signals, mood, whale, pricesA
       moodLabel: mood.label,
       btc: a15 ? { m15Pct: a15.open ? (a15.close / a15.open - 1) * 100 : null, hourPct: a15.chg4 ?? null, dir15: a15.direction, dir1h: t?.["1H"]?.direction ?? null } : null,
       breadth15: f15 ? { bull: f15.bull, bear: f15.bear, n: f15.bull + f15.bear + f15.mixed } : null,
-      whale: whaleFresh && whale ? { m15: whale.m15, h1: whale.h1 } : null, sources, priceAt: pricesAt ?? undefined, trendMd: buildTrendSection(rows, signals), active: [...activeMap.values()], staleLimit: since ? "this run" : "15 minutes", coins, leverage, mode: size?.mode === "cross" ? "cross" : "isolated", peerGroups,
+      whale: whaleFresh && whale ? { m15: whale.m15, h1: whale.h1 } : null, sources, priceAt: pricesAt ?? undefined, trendMd: buildTrendSection(rows, signals), active: [...activeMap.values()], staleLimit: since ? "this run" : "15 minutes", coins, leverage, mode: size?.mode === "cross" ? "cross" : "isolated", peerGroups, groupFlow,
     });
     const next = [{ id: Date.now(), at: Date.now(), lean: s.lean, text: s.text, ideas: s.tracked }, ...notesRef.current].slice(0, MAX_NOTES);
     save(next);
