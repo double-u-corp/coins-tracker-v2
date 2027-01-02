@@ -204,10 +204,8 @@ export function buildSummary(i: SummaryInput): Summary {
       if (rejected) { skipped.push(`${c.name}: a ${rejected.pattern} just formed on ${rejected.tf}, which points the other way`); continue; }
       if (c.rsi1h != null && ((side === "LONG" && c.rsi1h >= 70) || (side === "SHORT" && c.rsi1h <= 30))) { skipped.push(`${c.name}: 1H RSI ${c.rsi1h.toFixed(0)} is already stretched`); continue; }
       const tr = c.trend1h ?? null;
-      if (tr) {
-        const sameWay = (side === "LONG") === (tr.side === "bullish");
-        if (sameWay && tr.stage === "LATE") { skipped.push(`${c.name}: 1H move is already LATE (${tr.short})`); continue; }
-      }
+      // LATE is informational only — do not hard-skip. Crisis/trend days can run 12h+; blocking LATE
+      // would hide the only valid side (e.g. continued SHORT into a dump).
       const peer = peerHardGate(cg, side, i.peerGroups ?? []);
       if (!peer.ok) { skipped.push(`${c.name}: ${peer.reason}`); continue; }
 
@@ -239,6 +237,8 @@ export function buildSummary(i: SummaryInput): Summary {
       if (tr) {
         const sameWay = (side === "LONG") === (tr.side === "bullish");
         if (!sameWay) warn.push("this goes against the 1H momentum");
+        else if (tr.stage === "LATE") warn.push(`1H move already LATE (${tr.short}) — trend may still run; size smaller or wait for a pullback if you prefer`);
+        else if (tr.stage === "MID") warn.push(`1H move is MID (${tr.short})`);
       }
       if (c.flaggedConfirmed) {
         warn.push("confirmed catalyst flag — research before size; not treated as ready-to-trade alone");
