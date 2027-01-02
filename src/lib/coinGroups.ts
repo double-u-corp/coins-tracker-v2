@@ -1,105 +1,110 @@
 /**
- * Default peer groups for the personal Bitget desk.
- * TX / TRUMP / SPX are intentionally omitted (not used).
- * Match by base symbol (BTC, SOL, …) or common display name.
+ * Official monitored classification (31 coins).
+ * Primary group is fixed; news tags overlap and do not change the group.
  */
 
-export type CoinGroup =
-  | "btc"
-  | "eth"
-  | "l1"
-  | "ai"
-  | "defi"
-  | "payments"
-  | "meme"
-  | "rwa"
-  | "other";
+export type CoinGroup = "btc" | "alts" | "quantum" | "independent" | "gold";
 
-/** Groups that vote in market lean / hard gates. rwa + other do not vote. */
-export const VOTING_GROUPS: CoinGroup[] = ["btc", "eth", "l1", "ai", "defi", "payments", "meme"];
+export type NewsTag = "ai" | "quantum";
+
+/** Groups that vote in general alt breadth / peer hard gates for market tape. */
+export const VOTING_GROUPS: CoinGroup[] = ["alts"];
+
+/** Groups that can still produce group-scoped trade ideas when they have a clear side. */
+export const IDEA_GROUPS: CoinGroup[] = ["btc", "alts", "quantum", "independent", "gold"];
 
 export const GROUP_LABEL: Record<CoinGroup, string> = {
-  btc: "BTC beta",
-  eth: "ETH / L2",
-  l1: "Alt L1",
-  ai: "AI theme",
-  defi: "DeFi / infra",
-  payments: "Payments rails",
-  meme: "Meme",
-  rwa: "RWA / gold",
-  other: "Other",
+  btc: "BTC (reference)",
+  alts: "ALTS (general alts)",
+  quantum: "Quantum",
+  independent: "Independent",
+  gold: "Gold",
 };
 
-/** Base symbol (no quote) → group. */
+export const NEWS_TAG_LABEL: Record<NewsTag, string> = {
+  ai: "AI",
+  quantum: "Quantum / post-quantum",
+};
+
+/** Base symbol → primary group */
 export const DEFAULT_GROUP_BY_BASE: Record<string, CoinGroup> = {
   BTC: "btc",
-  BCH: "btc",
-  ETH: "eth",
-  POL: "eth",
-  STRK: "eth",
-  SOL: "l1",
-  BNB: "l1",
-  AVAX: "l1",
-  APT: "l1",
-  SUI: "l1",
-  NEAR: "l1",
-  INJ: "l1",
-  ADA: "l1",
-  ALGO: "l1",
-  ICP: "l1",
-  HBAR: "l1",
-  XTZ: "l1",
-  TIA: "l1",
-  RENDER: "ai",
-  AAVE: "defi",
-  AVE: "defi", // display alias
-  UNI: "defi",
-  LINK: "defi",
-  HYPE: "defi",
-  ASTER: "defi", // trading platform
-  XRP: "payments",
-  XLM: "payments",
-  TRX: "payments",
-  SHIB: "meme",
-  XAUT: "rwa",
-  ONDO: "rwa",
-  QNT: "other",
+  ETH: "alts",
+  BCH: "alts",
+  BNB: "alts",
+  SOL: "alts",
+  XRP: "alts",
+  ADA: "alts",
+  AVAX: "alts",
+  LINK: "alts",
+  SUI: "alts",
+  APT: "alts",
+  NEAR: "alts",
+  INJ: "alts",
+  ICP: "alts",
+  HBAR: "alts",
+  XTZ: "alts",
+  TIA: "alts",
+  POL: "alts",
+  UNI: "alts",
+  AAVE: "alts",
+  AVE: "alts",
+  ASTER: "alts",
+  XLM: "alts",
+  QNT: "alts",
+  RENDER: "alts",
+  SHIB: "alts",
+  ONDO: "alts",
+  ALGO: "alts",
+  STRK: "quantum",
+  HYPE: "independent",
+  TRX: "independent",
+  XAUT: "gold",
 };
 
-/** Display-name overrides when the base symbol is ambiguous. */
 export const DEFAULT_GROUP_BY_NAME: Record<string, CoinGroup> = {
   bitcoin: "btc",
-  "bitcoin cash": "btc",
-  ethereum: "eth",
-  polygon: "eth",
-  starknet: "eth",
-  solana: "l1",
-  bnb: "l1",
-  avalanche: "l1",
-  aptos: "l1",
-  sui: "l1",
-  "near protocol": "l1",
-  injective: "l1",
-  cardano: "l1",
-  algorand: "l1",
-  "internet computer": "l1",
-  hedera: "l1",
-  tezos: "l1",
-  celestia: "l1",
-  "render network": "ai",
-  render: "ai",
-  aave: "defi",
-  uniswap: "defi",
-  chainlink: "defi",
-  hype: "defi",
-  aster: "defi",
-  ripple: "payments",
-  stellar: "payments",
-  tron: "payments",
-  shiba: "meme",
-  "shiba inu": "meme",
-  ondo: "rwa",
-  quant: "other",
+  ethereum: "alts",
+  "bitcoin cash": "alts",
+  bnb: "alts",
+  solana: "alts",
+  ripple: "alts",
+  cardano: "alts",
+  avalanche: "alts",
+  chainlink: "alts",
+  sui: "alts",
+  aptos: "alts",
+  "near protocol": "alts",
+  injective: "alts",
+  "internet computer": "alts",
+  hedera: "alts",
+  tezos: "alts",
+  celestia: "alts",
+  polygon: "alts",
+  uniswap: "alts",
+  aave: "alts",
+  aster: "alts",
+  stellar: "alts",
+  quant: "alts",
+  "render network": "alts",
+  render: "alts",
+  shiba: "alts",
+  "shiba inu": "alts",
+  ondo: "alts",
+  algorand: "alts",
+  starknet: "quantum",
+  hype: "independent",
+  tron: "independent",
+};
+
+/** News tags (do not change primary group) */
+export const NEWS_TAGS_BY_BASE: Record<string, NewsTag[]> = {
+  RENDER: ["ai"],
+  NEAR: ["ai", "quantum"],
+  ICP: ["ai"],
+  STRK: ["quantum"],
+  ALGO: ["quantum"],
+  SUI: ["quantum"],
 };
 
 export function baseOfSymbol(symbol: string): string {
@@ -114,7 +119,12 @@ export function groupOf(name: string, symbol: string): CoinGroup {
   const byName = DEFAULT_GROUP_BY_NAME[name.trim().toLowerCase()];
   if (byName) return byName;
   const base = baseOfSymbol(symbol);
-  return DEFAULT_GROUP_BY_BASE[base] ?? "other";
+  return DEFAULT_GROUP_BY_BASE[base] ?? "alts";
+}
+
+export function newsTagsOf(name: string, symbol: string): NewsTag[] {
+  const base = baseOfSymbol(symbol);
+  return NEWS_TAGS_BY_BASE[base] ?? [];
 }
 
 export type PeerSide = "bullish" | "bearish" | "mixed";
@@ -126,18 +136,15 @@ export type GroupBreadth = {
   bear: number;
   mixed: number;
   side: PeerSide;
-  /** bull share of decisive (bull+bear) names; null if none decisive */
   bullShare: number | null;
 };
 
 /**
- * Breadth from 15m labels (LONG/MONITOR LONG = bull, SHORT/MONITOR SHORT = bear).
- * Strong side = ≥65% of decisive names on one side, with at least 2 decisive.
+ * Breadth from 15m labels.
+ * Strong side = ≥65% of decisive names, with at least 2 decisive — except groups with n=1:
+ * a single decisive label is enough for that group's side.
  */
-export function breadthOfGroup(
-  group: CoinGroup,
-  members: { label15: string }[],
-): GroupBreadth {
+export function breadthOfGroup(group: CoinGroup, members: { label15: string }[]): GroupBreadth {
   let bull = 0,
     bear = 0,
     mixed = 0;
@@ -151,55 +158,37 @@ export function breadthOfGroup(
   const decisive = bull + bear;
   const bullShare = decisive > 0 ? bull / decisive : null;
   let side: PeerSide = "mixed";
-  if (decisive >= 2 && bullShare != null) {
+  if (n === 1 && decisive === 1) {
+    side = bull === 1 ? "bullish" : "bearish";
+  } else if (decisive >= 2 && bullShare != null) {
     if (bullShare >= 0.65) side = "bullish";
     else if (bullShare <= 0.35) side = "bearish";
   }
   return { group, n, bull, bear, mixed, side, bullShare };
 }
 
+/**
+ * Hard gate for trade ideas.
+ * Clear against-side within the coin's own group skips the idea.
+ * ALTS with fewer than 2 decisive labels does not hard-block.
+ */
 export function peerHardGate(
   coinGroup: CoinGroup,
   ideaSide: "LONG" | "SHORT",
   groups: GroupBreadth[],
 ): { ok: boolean; reason?: string } {
-  // rwa / other: no peer hard gate
-  if (coinGroup === "rwa" || coinGroup === "other") return { ok: true };
-
   const own = groups.find((g) => g.group === coinGroup);
-  if (!own || own.n < 2) return { ok: true };
+  if (!own || own.n < 1) return { ok: true };
 
   const against = ideaSide === "LONG" ? "bearish" : "bullish";
-  const withUs = ideaSide === "LONG" ? "bullish" : "bearish";
 
-  // Own cluster clearly against this idea → skip
-  if (own.side === against && (own.bull + own.bear) >= 2) {
+  if (own.side === against && own.bull + own.bear >= 1) {
+    if (coinGroup === "alts" && own.bull + own.bear < 2) return { ok: true };
     return {
       ok: false,
-      reason: `${GROUP_LABEL[coinGroup]} peers are ${own.side} (${own.bull} bull / ${own.bear} bear on 15m) — against this ${ideaSide}`,
+      reason: `${GROUP_LABEL[coinGroup]} is ${own.side} (${own.bull} bull / ${own.bear} bear on 15m) — against this ${ideaSide}`,
     };
   }
 
-  // L1 idea when L1 cluster is strongly the other way (extra explicit for SOL/BNB-style tape)
-  if (coinGroup === "l1") {
-    const l1 = groups.find((g) => g.group === "l1");
-    if (l1 && l1.side === against && l1.bull + l1.bear >= 3) {
-      return {
-        ok: false,
-        reason: `Alt L1 tape is ${l1.side} (${l1.bull}/${l1.bear}) — no ${ideaSide} on L1 peers`,
-      };
-    }
-  }
-
-  // Theme groups (ai / meme): still gate if own group is hard against
-  if ((coinGroup === "ai" || coinGroup === "meme") && own.side === against) {
-    return {
-      ok: false,
-      reason: `${GROUP_LABEL[coinGroup]} theme is ${own.side} — skip this ${ideaSide}`,
-    };
-  }
-
-  // Soft pass when peers agree (caller may boost); hard gate only blocks
-  void withUs;
   return { ok: true };
 }

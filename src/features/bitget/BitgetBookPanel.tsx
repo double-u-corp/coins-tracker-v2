@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { GROUP_LABEL, groupOf, type CoinGroup, type GroupBreadth } from "@/lib/coinGroups";
 
 const KEY = "bitget-book-v1";
 type Bucket = { from: number; to: number; value: number };
@@ -114,6 +115,21 @@ export default function BitgetBookPanel({ coins, autoRun, onAutoDone }: { coins:
   const bookText = (r: Book) => `${r.buyPct.toFixed(0)}% bids · ${pctText(r.cover)}`;
   const fillText = (r: Book) => `${r.fills!.buyPct.toFixed(0)}% buys · ${Math.max(1, Math.round(r.fills!.minutes))} min`;
 
+  // Peer-flow group sides (bullish / bearish) for the snapshot header
+  let peerGroups: GroupBreadth[] = [];
+  try {
+    const s = JSON.parse(localStorage.getItem("bitget-peerflow-v1") || "null") as { groups?: GroupBreadth[] } | null;
+    peerGroups = s?.groups ?? [];
+  } catch { /* ignore */ }
+  const sideOf = (g: CoinGroup) => peerGroups.find((x) => x.group === g)?.side ?? "mixed";
+  const groupLeanLine = (["btc", "alts", "quantum", "independent", "gold"] as CoinGroup[])
+    .map((g) => {
+      const s = sideOf(g);
+      if (s === "mixed") return null;
+      return `${GROUP_LABEL[g]}: ${s}`;
+    })
+    .filter(Boolean) as string[];
+
   return (
     <section className="rounded-xl border border-slate-200 bg-white text-xs text-slate-800 shadow-sm">
       <div className="flex items-center gap-2 px-3 py-2">
@@ -142,6 +158,17 @@ export default function BitgetBookPanel({ coins, autoRun, onAutoDone }: { coins:
       </div>
       {open && (
         <div className="flex flex-col gap-2 border-t border-slate-100 px-3 pb-3 pt-2">
+          {groupLeanLine.length > 0 && (
+            <div className="rounded-md border border-slate-200 bg-slate-50 px-2 py-1.5 text-[11px]">
+              <span className="font-bold text-slate-800">Group lean (from Peer flow): </span>
+              {groupLeanLine.map((line, i) => (
+                <span key={line} className={line.includes("bullish") ? "text-emerald-800" : "text-rose-800"}>
+                  {i > 0 ? " · " : ""}
+                  {line}
+                </span>
+              ))}
+            </div>
+          )}
           <div className="flex flex-wrap items-center gap-2">
             <button type="button" disabled={!!status} onClick={() => void run()} className="rounded-md border border-slate-400 px-3 py-1 font-bold disabled:opacity-50">
               {status || (saved ? "↻ Fetch order books" : "Fetch order books")}

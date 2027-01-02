@@ -1,5 +1,5 @@
 import { BUDGET_USDT, planTrade, type PlanResult, type Range } from "./positionSize";
-import { GROUP_LABEL, groupOf, peerHardGate, type CoinGroup, type GroupBreadth } from "@/lib/coinGroups";
+import { GROUP_LABEL, IDEA_GROUPS, groupOf, peerHardGate, type CoinGroup, type GroupBreadth } from "@/lib/coinGroups";
 import type { TrendShort } from "./trendAge";
 
 export type Candle1H = { open: number; high: number; low: number; close: number; ts: number };
@@ -297,22 +297,32 @@ export function buildSummary(i: SummaryInput): Summary {
     const peers = i.peerGroups ?? [];
     for (const g of peers) {
       if (g.side === "mixed") continue;
-      if (g.group === "rwa" || g.group === "other") continue;
-      if (g.bull + g.bear < 2) continue;
+      // Need a decided side; n=1 groups can decide with 1 decisive label
+      if (g.bull + g.bear < 1) continue;
+      if (g.group === "alts" && g.bull + g.bear < 2 && g.n > 1) continue;
       const gSide: "LONG" | "SHORT" = g.side === "bullish" ? "LONG" : "SHORT";
       allScored.push(
         ...scoreIdeasForSide(gSide, g.group, `peer group ${GROUP_LABEL[g.group]} ${g.side}`),
       );
     }
   }
-  // Dedupe by name+side (keep best tier/pts), then top 3
-  const best = new Map<string, Idea & { pts: number }>();
+  // Dedupe by name+side, then top 3 *per primary group* (small groups may yield 1)
+  type Scored = Idea & { pts: number; g: CoinGroup };
+  const best = new Map<string, Scored>();
   for (const d of allScored) {
+    const coin = i.coins.find((c) => c.name === d.name);
+    const g = coin?.peerGroup ?? groupOf(d.name, coin?.symbol ?? d.name);
     const k = `${d.name}|${d.side}`;
     const prev = best.get(k);
-    if (!prev || d.tier < prev.tier || (d.tier === prev.tier && d.pts > prev.pts)) best.set(k, d);
+    if (!prev || d.tier < prev.tier || (d.tier === prev.tier && d.pts > prev.pts)) best.set(k, { ...d, g });
   }
-  ideas.push(...[...best.values()].sort((a, b) => a.tier - b.tier || b.pts - a.pts).slice(0, 3));
+  for (const g of IDEA_GROUPS) {
+    const list = [...best.values()].filter((d) => d.g === g);
+    const top = list.sort((a, b) => a.tier - b.tier || b.pts - a.pts).slice(0, 3);
+    for (const d of top) {
+      ideas.push({ name: d.name, side: d.side, tier: d.tier, why: d.why, warn: d.warn, trend: d.trend, plan: d.plan });
+    }
+  }
 
   const md: string[] = [];
   const entryOf = (name: string) => i.coins.find((c) => c.name === name)!.price!;
@@ -359,7 +369,7 @@ export function buildSummary(i: SummaryInput): Summary {
         ? "No coin passed the checks under a clear peer-group side. Wait, or wait until a group (L1, DeFi, …) shows a strong 15m lean."
         : "No coin passes the basic checks right now. Wait.");
     } else {
-      md.push(`Sized by the calculator: ${BUDGET_USDT} USDT margin at ${i.leverage}x ${i.mode}.${ideas.length < 3 ? ` Only ${ideas.length} coin${ideas.length === 1 ? "" : "s"} pass the basic checks, so fewer than three ideas.` : ""}`);
+      md.push(`Sized by the calculator: ${BUDGET_USDT} USDT margin at ${i.leverage}x ${i.mode}.${ideas.length ? ` ${ideas.length} idea${ideas.length === 1 ? "" : "s"} (up to top 3 per group).` : ""}`);
       ideas.forEach((d, n) => {
         md.push(`### ${n + 1}. ${d.name}: ${d.side} (${d.tier === 1 ? "strong match" : d.tier === 2 ? "weaker match" : "weakest match"})`);
         md.push(`- **Why:** ${d.why.join("; ")}`, ...(d.trend ? [`- **Trend age (1H):** ${d.trend}`] : []), ...planLines(d.plan, entryOf(d.name), i.leverage, i.mode));
@@ -437,12 +447,15 @@ export function buildSummary(i: SummaryInput): Summary {
 
     md.push("## Peer flow");
     if (!(i.peerGroups && i.peerGroups.length)) {
-      md.push("No peer-flow scan in this run. Default groups still apply on the next **Run all** (Peer flow step).");
+      md.push("No peer-flow scan in this run. Press **Run all** (Peer flow step). Official groups: BTC · ALTS · Quantum · Independent · Gold.");
     } else {
-      md.push("15m label breadth by sector. **Hard gate:** if a coin’s voting group is clearly against the idea side, that coin is not suggested. RWA / other do not vote.");
-      for (const g of i.peerGroups) {
-        md.push(`- **${GROUP_LABEL[g.group]}**: ${g.side} · ${g.bull} bull / ${g.bear} bear / ${g.mixed} flat (n=${g.n})`);
-      }
+      md.push("15m breadth by official group. **ALTS** only counts toward general alt breadth. Quantum / Independent / Gold are separate. **Hard gate:** group clearly against the idea side → skip that coin. Trade ideas: up to **top 3 per group**.");
+      const bullG = i.peerGroups.filter((g) => g.side === "bullish");
+      const bearG = i.peerGroups.filter((g) => g.side === "bearish");
+      const mixG = i.peerGroups.filter((g) => g.side === "mixed");
+      md.push("**Bullish groups:** " + (bullG.length ? bullG.map((g) => `${GROUP_LABEL[g.group]} (${g.bull}/${g.bear})`).join("; ") : "none") + ".");
+      md.push("**Bearish groups:** " + (bearG.length ? bearG.map((g) => `${GROUP_LABEL[g.group]} (${g.bull}/${g.bear})`).join("; ") : "none") + ".");
+      if (mixG.length) md.push("**Mixed groups:** " + mixG.map((g) => `${GROUP_LABEL[g.group]} (${g.bull}/${g.bear})`).join("; ") + ".");
     }
 
     if (i.sources?.length) {

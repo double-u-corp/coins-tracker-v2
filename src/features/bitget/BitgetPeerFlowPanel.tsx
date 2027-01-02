@@ -3,9 +3,10 @@ import type { SignalResult } from "./BitgetCardSignal";
 import { labelOf } from "./BitgetCardSignal";
 import {
   GROUP_LABEL,
-  VOTING_GROUPS,
+  IDEA_GROUPS,
   breadthOfGroup,
   groupOf,
+  newsTagsOf,
   type CoinGroup,
   type GroupBreadth,
 } from "@/lib/coinGroups";
@@ -15,8 +16,7 @@ const KEY = "bitget-peerflow-v1";
 export type PeerFlowSaved = {
   at: number;
   groups: GroupBreadth[];
-  /** per-coin assignment for the note */
-  members: { name: string; symbol: string; group: CoinGroup; label15: string }[];
+  members: { name: string; symbol: string; group: CoinGroup; label15: string; tags: string[] }[];
 };
 
 type Props = {
@@ -30,11 +30,11 @@ function scan(coins: Props["coins"], signals: Record<string, SignalResult>): Pee
   const members = coins.map((c) => {
     const g = groupOf(c.name, c.symbol);
     const label15 = labelOf(signals[c.symbol]?.m15) || labelOf(signals[c.symbol]) || "";
-    return { name: c.name, symbol: c.symbol, group: g, label15 };
+    const tags = newsTagsOf(c.name, c.symbol);
+    return { name: c.name, symbol: c.symbol, group: g, label15, tags };
   });
   const groups: GroupBreadth[] = [];
-  const allGroups = [...VOTING_GROUPS, "rwa" as CoinGroup, "other" as CoinGroup];
-  for (const g of allGroups) {
+  for (const g of IDEA_GROUPS) {
     const list = members.filter((m) => m.group === g);
     if (!list.length) continue;
     groups.push(breadthOfGroup(g, list));
@@ -86,7 +86,9 @@ export default function BitgetPeerFlowPanel({ coins, signals, autoRun, onAutoDon
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoRun]);
 
-  const voting = (saved?.groups ?? []).filter((g) => VOTING_GROUPS.includes(g.group));
+  const bullish = (saved?.groups ?? []).filter((g) => g.side === "bullish");
+  const bearish = (saved?.groups ?? []).filter((g) => g.side === "bearish");
+  const mixed = (saved?.groups ?? []).filter((g) => g.side === "mixed");
 
   return (
     <section className="rounded-xl border border-slate-200 bg-white text-xs text-slate-800 shadow-sm">
@@ -96,7 +98,7 @@ export default function BitgetPeerFlowPanel({ coins, signals, autoRun, onAutoDon
             <h2 className="text-sm font-bold text-slate-900">Peer flow</h2>
             {saved && (
               <span className="text-[11px] text-slate-500">
-                {voting.filter((g) => g.side !== "mixed").length} groups decided · updated{" "}
+                {bullish.length} bull · {bearish.length} bear · {mixed.length} mixed · updated{" "}
                 {new Date(saved.at).toLocaleTimeString()}
               </span>
             )}
@@ -127,16 +129,53 @@ export default function BitgetPeerFlowPanel({ coins, signals, autoRun, onAutoDon
           {saved && (
             <>
               <p className="text-[11px] text-slate-600">
-                Default groups (SOL/BNB = Alt L1, HYPE/ASTER = DeFi platform, RENDER = AI, XAUT/ONDO = RWA). Strong group side =
-                ≥65% of decisive 15m labels. Used as a <b>hard gate</b> on trade ideas when a coin’s peers lean the other way.
+                Official groups: <b>BTC</b> reference · <b>ALTS</b> only for general alt breadth ·{" "}
+                <b>Quantum / Independent / Gold</b> monitored separately (not in ALTS breadth). News tags (AI, Quantum)
+                are labels only — not auto signals.
               </p>
-              <ul className="list-disc space-y-1 pl-4">
-                {saved.groups.map((g) => (
-                  <li key={g.group}>
-                    <b>{GROUP_LABEL[g.group]}</b>: {g.side} · {g.bull} bull / {g.bear} bear / {g.mixed} flat · n={g.n}
-                  </li>
-                ))}
-              </ul>
+
+              <div className="rounded-md border border-emerald-200 bg-emerald-50/80 px-2 py-1.5">
+                <div className="font-bold text-emerald-900">Bullish groups</div>
+                {bullish.length ? (
+                  <ul className="mt-0.5 list-disc pl-4 text-emerald-900">
+                    {bullish.map((g) => (
+                      <li key={g.group}>
+                        {GROUP_LABEL[g.group]} · {g.bull} bull / {g.bear} bear / {g.mixed} flat (n={g.n})
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="text-emerald-800/80">None right now.</p>
+                )}
+              </div>
+
+              <div className="rounded-md border border-rose-200 bg-rose-50/80 px-2 py-1.5">
+                <div className="font-bold text-rose-900">Bearish groups</div>
+                {bearish.length ? (
+                  <ul className="mt-0.5 list-disc pl-4 text-rose-900">
+                    {bearish.map((g) => (
+                      <li key={g.group}>
+                        {GROUP_LABEL[g.group]} · {g.bull} bull / {g.bear} bear / {g.mixed} flat (n={g.n})
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="text-rose-800/80">None right now.</p>
+                )}
+              </div>
+
+              {mixed.length > 0 && (
+                <div className="rounded-md border border-slate-200 bg-slate-50 px-2 py-1.5">
+                  <div className="font-bold text-slate-800">Mixed groups</div>
+                  <ul className="mt-0.5 list-disc pl-4 text-slate-700">
+                    {mixed.map((g) => (
+                      <li key={g.group}>
+                        {GROUP_LABEL[g.group]} · {g.bull} bull / {g.bear} bear / {g.mixed} flat (n={g.n})
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
             </>
           )}
         </div>

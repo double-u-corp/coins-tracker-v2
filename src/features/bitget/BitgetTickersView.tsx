@@ -7,6 +7,7 @@ import BitgetCatalystPanel, { computeFlags } from "./BitgetCatalystPanel";
 import BitgetSupport30Panel from "./BitgetSupport30Panel";
 import BitgetSma20Panel from "./BitgetSma20Panel";
 import BitgetPeerFlowPanel from "./BitgetPeerFlowPanel";
+import { GROUP_LABEL, groupOf, type CoinGroup } from "@/lib/coinGroups";
 import BitgetSizePanel from "./BitgetSizePanel";
 import { NO_BIAS, trendLine } from "@/lib/trendAge";
 import BitgetSummaryPanel from "./BitgetSummaryPanel";
@@ -112,6 +113,7 @@ export default function BitgetTickersView() {
   const [runRecap, setRunRecap] = useState<string[]>([]);
   const [dirFilter, setDirFilter] = useState<{ tf: string; dir: string } | null>(null);
   const [sideFilter, setSideFilter] = useState("all");
+  const [groupFilter, setGroupFilter] = useState<"all" | CoinGroup>("all");
   const [scanning, setScanning] = useState<string | null>(null);
   const [scanStatus, setScanStatus] = useState("");
   const busy = useRef(false);
@@ -310,11 +312,17 @@ export default function BitgetTickersView() {
     }
     try {
       const s = JSON.parse(localStorage.getItem("bitget-peerflow-v1") || "null") as { groups?: { group: string; side: string; bull: number; bear: number; n: number }[] } | null;
-      const gs = (s?.groups ?? []).filter((g) => ["btc", "eth", "l1", "ai", "defi", "payments", "meme"].includes(g.group));
-      const decided = gs.filter((g) => g.side !== "mixed");
+      const gs = s?.groups ?? [];
+      const bull = gs.filter((g) => g.side === "bullish");
+      const bear = gs.filter((g) => g.side === "bearish");
       if (!gs.length) lines.push("Peer flow: no group data");
-      else if (!decided.length) lines.push("Peer flow: all groups mixed on 15m");
-      else lines.push("Peer flow: " + decided.map((g) => `${g.group} ${g.side} (${g.bull}/${g.bear})`).join("; "));
+      else {
+        const parts: string[] = [];
+        if (bull.length) parts.push("bullish " + bull.map((g) => g.group).join(","));
+        if (bear.length) parts.push("bearish " + bear.map((g) => g.group).join(","));
+        if (!parts.length) parts.push("all mixed on 15m");
+        lines.push("Peer flow: " + parts.join(" · "));
+      }
     } catch {
       lines.push("Peer flow: could not read data");
     }
@@ -348,7 +356,9 @@ export default function BitgetTickersView() {
     setCoinFilter("all");
     setSideFilter("all");
     setDirFilter(null);
+    setGroupFilter("all");
     setPctMode("since_check");
+    setPctFilter("all");
   };
 
   const showGroup = (f: "up" | "down" | "flat") => {
@@ -396,9 +406,10 @@ export default function BitgetTickersView() {
     if (coinFilter !== "all") {
       list = list.filter((r) => r.symbol.toUpperCase() === coinFilter);
     }
-    if (pctMode !== "since_check" && pctMode !== "24h") list = list.filter((r) => monitored.includes(`${r.symbol}:${pctMode}`));
-    if (dirFilter) list = list.filter((r) => !NO_BIAS.has(r.bitgetSymbol) && signals[r.symbol]?.timeframes?.[dirFilter.tf as "1H"]?.direction === dirFilter.dir);
-    if (sideFilter !== "all") list = list.filter((r) => matches(r.symbol, sideFilter));
+    if (groupFilter !== "all") {
+      list = list.filter((r) => groupOf(r.name, r.bitgetSymbol || r.symbol) === groupFilter);
+    }
+    // signal / % filters removed from UI — group filter is the primary lens
     list = list.filter((r) => {
       const p = r.displayPct;
       if (pctFilter === "all" || pctFilter === "sort_desc" || pctFilter === "rank" || pctFilter === "rank10" || pctFilter === "priority") return true;
@@ -422,7 +433,7 @@ export default function BitgetTickersView() {
       if (bp == null) return -1;
       return pctFilter === "sort_desc" ? bp - ap : Math.abs(bp) - Math.abs(ap);
     });
-  }, [enriched, coinFilter, pctFilter, pctMode, monitored, sideFilter, dirFilter, signals]);
+  }, [enriched, coinFilter, groupFilter, pctFilter]);
 
   const summary = useMemo(() => {
     const usable = enriched.filter((r) => r.available && r.displayPct != null);
@@ -790,42 +801,21 @@ export default function BitgetTickersView() {
         </ul>
       </div>
 
-      {/* Filters */}
+      {/* Filters — group is the primary lens (signal / % mode / % filter removed) */}
       <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-white p-3 shadow-sm">
         <label className="text-[11px] font-bold text-slate-600">
-          % mode
+          Group
           <select
-            value={pctMode}
-            onChange={(e) => setPctMode(e.target.value as "since_check" | "24h" | "sup3d" | "rsi" | "sma")}
+            value={groupFilter}
+            onChange={(e) => setGroupFilter(e.target.value as "all" | CoinGroup)}
             className="ml-1.5 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-semibold text-slate-900"
           >
-            <option value="since_check">Since last check</option>
-            <option value="24h">Bitget 24h</option>
-            <option value="sup3d">3D Support monitor ({countMon("sup3d")})</option>
-            <option value="rsi">RSI Oversold monitor ({countMon("rsi")})</option>
-            <option value="sma">SMA Up monitor ({countMon("sma")})</option>
-          </select>
-        </label>
-        <label className="text-[11px] font-bold text-slate-600">
-          % filter
-          <select
-            value={pctFilter}
-            onChange={(e) => setPctFilter(e.target.value as PctFilter)}
-            className="ml-1.5 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-semibold text-slate-900"
-          >
-            <option value="all">All</option>
-            <option value="priority">Check first (priority)</option>
-            <option value="rank">Best to trade (rank)</option>
-            <option value="rank10">Top 10 by rank only</option>
-            <option value="sort_desc">Biggest to smallest</option>
-            <option value="up">Up only</option>
-            <option value="down">Down only</option>
-            <option value="flat">Flat only</option>
-            <option value="up1">Up ≥ 1%</option>
-            <option value="down1">Down ≤ −1%</option>
-            <option value="abs1">|move| ≥ 1%</option>
-            <option value="abs2">|move| ≥ 2%</option>
-            <option value="abs5">|move| ≥ 5%</option>
+            <option value="all">All groups</option>
+            <option value="btc">{GROUP_LABEL.btc}</option>
+            <option value="alts">{GROUP_LABEL.alts}</option>
+            <option value="quantum">{GROUP_LABEL.quantum}</option>
+            <option value="independent">{GROUP_LABEL.independent}</option>
+            <option value="gold">{GROUP_LABEL.gold}</option>
           </select>
         </label>
         <label className="text-[11px] font-bold text-slate-600">
@@ -841,17 +831,6 @@ export default function BitgetTickersView() {
                 {c.name} ({c.symbol})
               </option>
             ))}
-          </select>
-        </label>
-        <label className="text-xs text-slate-600">
-          Signal{" "}
-          <select value={sideFilter} onChange={(e) => setSideFilter(e.target.value)} className="rounded-md border border-slate-300 px-2 py-1 text-xs">
-            <option value="all">All ({countFor("all")})</option>
-            <option value="LONG">LONG ({countFor("LONG")})</option>
-            <option value="SHORT">SHORT ({countFor("SHORT")})</option>
-            <option value="MONITOR LONG">MONITOR LONG ({countFor("MONITOR LONG")})</option>
-            <option value="MONITOR SHORT">MONITOR SHORT ({countFor("MONITOR SHORT")})</option>
-            <option value="WAIT">WAIT ({countFor("WAIT")})</option>
           </select>
         </label>
         <button type="button" onClick={clearFilters} className="rounded-md border border-slate-300 px-2 py-1 text-xs font-bold text-slate-700">
@@ -870,7 +849,7 @@ export default function BitgetTickersView() {
         </p>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-          {(pctFilter === "priority" ? [...filtered].sort((a, b) => ((checkOf(a.symbol) + 1) || 999) - ((checkOf(b.symbol) + 1) || 999)) : (pctFilter === "rank" || pctFilter === "rank10") ? [...filtered].sort((a, b) => ((ranked.indexOf(a.symbol) + 1) || 999) - ((ranked.indexOf(b.symbol) + 1) || 999)) : filtered).slice(0, pctFilter === "rank10" ? 10 : undefined).map((r) => {
+          {filtered.map((r) => {
             const pct = r.displayPct;
             const up = pct != null && pct > 0;
             const down = pct != null && pct < 0;
