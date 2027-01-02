@@ -122,7 +122,7 @@ export default function BitgetBookPanel({ coins, autoRun, onAutoDone }: { coins:
     peerGroups = s?.groups ?? [];
   } catch { /* ignore */ }
   const sideOf = (g: CoinGroup) => peerGroups.find((x) => x.group === g)?.side ?? "mixed";
-  const groupLeanLine = (["btc", "alts", "quantum", "independent", "gold"] as CoinGroup[])
+  const groupLeanLine = (["btc", "alts", "ai", "quantum", "independent", "gold"] as CoinGroup[])
     .map((g) => {
       const s = sideOf(g);
       if (s === "mixed") return null;

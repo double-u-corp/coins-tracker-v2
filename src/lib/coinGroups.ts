@@ -3,7 +3,7 @@
  * Primary group is fixed; news tags overlap and do not change the group.
  */
 
-export type CoinGroup = "btc" | "alts" | "quantum" | "independent" | "gold";
+export type CoinGroup = "btc" | "alts" | "ai" | "quantum" | "independent" | "gold";
 
 export type NewsTag = "ai" | "quantum";
 
@@ -11,11 +11,12 @@ export type NewsTag = "ai" | "quantum";
 export const VOTING_GROUPS: CoinGroup[] = ["alts"];
 
 /** Groups that can still produce group-scoped trade ideas when they have a clear side. */
-export const IDEA_GROUPS: CoinGroup[] = ["btc", "alts", "quantum", "independent", "gold"];
+export const IDEA_GROUPS: CoinGroup[] = ["btc", "alts", "ai", "quantum", "independent", "gold"];
 
 export const GROUP_LABEL: Record<CoinGroup, string> = {
   btc: "BTC (reference)",
   alts: "ALTS (general alts)",
+  ai: "AI",
   quantum: "Quantum",
   independent: "Independent",
   gold: "Gold",
@@ -39,9 +40,9 @@ export const DEFAULT_GROUP_BY_BASE: Record<string, CoinGroup> = {
   LINK: "alts",
   SUI: "alts",
   APT: "alts",
-  NEAR: "alts",
+  NEAR: "ai",
   INJ: "alts",
-  ICP: "alts",
+  ICP: "ai",
   HBAR: "alts",
   XTZ: "alts",
   TIA: "alts",
@@ -52,7 +53,7 @@ export const DEFAULT_GROUP_BY_BASE: Record<string, CoinGroup> = {
   ASTER: "alts",
   XLM: "alts",
   QNT: "alts",
-  RENDER: "alts",
+  RENDER: "ai",
   SHIB: "alts",
   ONDO: "alts",
   ALGO: "alts",
@@ -74,9 +75,9 @@ export const DEFAULT_GROUP_BY_NAME: Record<string, CoinGroup> = {
   chainlink: "alts",
   sui: "alts",
   aptos: "alts",
-  "near protocol": "alts",
+  "near protocol": "ai",
   injective: "alts",
-  "internet computer": "alts",
+  "internet computer": "ai",
   hedera: "alts",
   tezos: "alts",
   celestia: "alts",
@@ -86,8 +87,8 @@ export const DEFAULT_GROUP_BY_NAME: Record<string, CoinGroup> = {
   aster: "alts",
   stellar: "alts",
   quant: "alts",
-  "render network": "alts",
-  render: "alts",
+  "render network": "ai",
+  render: "ai",
   shiba: "alts",
   "shiba inu": "alts",
   ondo: "alts",

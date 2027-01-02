@@ -258,20 +258,27 @@ export default function BitgetTickersView() {
       if (n) {
         lines.push(`Market lean: ${n.lean ?? "n/a"}`);
         const ideas = n.ideas ?? [];
-        const lean = ideas.filter((i) => i.kind === "lean" || (i.group || "").startsWith("lean"));
-        const ham = ideas.filter((i) => i.kind === "hammer");
+        const lean = ideas.filter((i) => i.kind === "lean" || (i.group || "").startsWith("lean") || !i.kind);
         if (lean.length) lines.push(`Trade ideas: ${lean.map((i) => `${i.name} ${i.side}`).join(", ")}`);
         else lines.push("Trade ideas: none passed the filters this run");
-        if (ham.length) {
-          const watch = ham.filter((i) => i.confirmed === false).length;
-          const ready = ham.filter((i) => i.confirmed !== false).length;
-          lines.push(`Candle patterns: ${ham.length} (${ready} armed/ready, ${watch} still on WATCH) — ${ham.map((i) => `${i.name} ${i.side}`).join(", ")}`);
-        } else lines.push("Candle patterns: none");
       } else {
         lines.push("No summary note was written this run");
       }
     } catch {
       lines.push("Could not read the summary note");
+    }
+    try {
+      const book = JSON.parse(localStorage.getItem("bitget-book-v1") || "null") as { rows?: { name: string; buyPct: number }[] } | null;
+      const peers = JSON.parse(localStorage.getItem("bitget-peerflow-v1") || "null") as { groups?: { group: string; side: string }[] } | null;
+      const rowsB = book?.rows ?? [];
+      const buys = rowsB.filter((r) => r.buyPct >= 55).length;
+      const sells = rowsB.filter((r) => r.buyPct <= 45).length;
+      const decided = (peers?.groups ?? []).filter((g) => g.side === "bullish" || g.side === "bearish");
+      if (rowsB.length) lines.push(`Book watch: ${buys} buy-side / ${sells} sell-side coins (≥55% / ≤45% bids)`);
+      else lines.push("Book watch: no book data");
+      if (decided.length) lines.push("Peers for book: " + decided.map((g) => `${g.group} ${g.side}`).join(", "));
+    } catch {
+      lines.push("Book watch: could not read data");
     }
     try {
       const flags = computeFlags(rows, signals);
@@ -813,6 +820,7 @@ export default function BitgetTickersView() {
             <option value="all">All groups</option>
             <option value="btc">{GROUP_LABEL.btc}</option>
             <option value="alts">{GROUP_LABEL.alts}</option>
+            <option value="ai">{GROUP_LABEL.ai}</option>
             <option value="quantum">{GROUP_LABEL.quantum}</option>
             <option value="independent">{GROUP_LABEL.independent}</option>
             <option value="gold">{GROUP_LABEL.gold}</option>

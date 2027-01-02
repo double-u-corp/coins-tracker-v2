@@ -378,33 +378,42 @@ export function buildSummary(i: SummaryInput): Summary {
     }
     if (skipped.length) md.push(`**Skipped:** ${skipped.slice(0, 4).join("; ")}.`);
 
-    md.push("## Candle patterns");
-    md.push("The name depends on what came before the candle. After a fall, the **hammer** and the **inverted hammer** point up, so they are **LONG** ideas. After a rise, the **hanging man** and the **shooting star** point down, so they are **SHORT** ideas. A hammer and a hanging man have a small body at the top and a long lower wick. An inverted hammer and a shooting star have a small body at the bottom and a long upper wick. Patterns start as **WATCH only** — press **Check results** to see if a later candle of that timeframe has closed past the confirm level. Only then is the idea ready to enter and tracked for SL / TP.");
-    const group = (title: string, list: HammerIdea[]) => {
-      md.push(`**${title}**`);
-      if (!list.length) { md.push("None right now."); return; }
-      list.slice(0, 3).forEach((w, n) => {
-        const against = lean !== "mixed" && w.side !== side;
-        md.push(`### ${n + 1}. ${w.name}: ${w.pattern} on ${w.tf}, ${w.side}${against ? " (against the market lean, riskier)" : ""}`);
-        md.push(
-          `- **Found on:** the ${w.tf} candle from ${clock(w.openTs)} to ${new Date(w.closeTs).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} (closed ${w.ageMin} min ago)`,
-          `- **Candle:** open ${px(w.candle.open)}, close ${px(w.candle.close)}, high ${px(w.candle.high)}, low ${px(w.candle.low)}`,
-          ...(w.trendAge ? [`- **Trend age (${w.tf}):** ${w.trendAge}`] : []),
-          `- **Shape:** body ${w.bodyPct.toFixed(0)}% of the candle, ${w.shape} wick ${w.wickPct.toFixed(0)}% (${w.wickAtr.toFixed(1)}x a normal ${w.tf} candle for this coin), other wick ${w.otherWickPct.toFixed(0)}%, ${w.trend === "down" ? "after a fall" : "after a rise"}`,
-          `- **Order book:** ${w.book ? `${w.book.bidsPct.toFixed(0)}% bids${w.book.fillsBuyPct != null ? `, recent trades ${w.book.fillsBuyPct.toFixed(0)}% buys` : ""}, not against this ${w.side}` : "no fresh order book data, so it was not checked"}`,
-          `- **Status:** ${w.triggered ? "price is already past the confirm level (may confirm on the next close — still WATCH until Check results)" : "WATCH only — waiting for a later " + w.tf + " close past the confirm level"}`,
-          `- **Confirm level:** a later ${w.tf} candle closing ${w.side === "LONG" ? "above" : "below"} ${px(w.trigger)} (price now ${px(w.price)})`,
-          `- **Plan (armed after confirm):**`,
-          ...planLines(w.plan, w.price, i.leverage, i.mode),
-        );
-      });
-      if (list.length > 3) md.push(`**Also watching:** ${list.slice(3, 5).map((w) => `${w.name} (${w.pattern} on ${w.tf}, ${w.wickAtr.toFixed(1)}x)`).join(", ")}.`);
-    };
-    const longs = hammers.filter((w) => w.side === "LONG"), shorts = hammers.filter((w) => w.side === "SHORT");
-    group("Long setups: hammer and inverted hammer (after a fall)", longs);
-    group("Short setups: shooting star and hanging man (after a rise)", shorts);
-    if (patternSkipped.length) md.push(`**Skipped, the order book leans the other way:** ${patternSkipped.slice(0, 5).join("; ")}.`);
-    if (noTrend.length) md.push(`**Not counted, no clear trend before the candle:** ${noTrend.slice(0, 4).join(", ")}.`);
+    // --- Book watch: early awareness (before labels confirm) ---
+    md.push("## Book watch");
+    md.push("Order-book pressure by official group — use this to **notice** possible longs/shorts early, not as a full entry plan. ≥55% bids = buy-side pressure; ≤45% bids = sell-side. When Peer flow and the book agree, treat it as higher-priority awareness so the desk is less late.");
+    {
+      const withBook = i.coins.filter((c) => c.book && c.price != null);
+      if (!withBook.length) {
+        md.push("No order-book rows in this run. Press **Run all** (Order book step).");
+      } else {
+        const byG = new Map<CoinGroup, typeof withBook>();
+        for (const c of withBook) {
+          const g = c.peerGroup ?? groupOf(c.name, c.symbol);
+          const list = byG.get(g) ?? [];
+          list.push(c);
+          byG.set(g, list);
+        }
+        for (const g of IDEA_GROUPS) {
+          const list = byG.get(g);
+          if (!list?.length) continue;
+          const buys = list.filter((c) => c.book!.bidsPct >= 55).sort((a, b) => b.book!.bidsPct - a.book!.bidsPct);
+          const sells = list.filter((c) => c.book!.bidsPct <= 45).sort((a, b) => a.book!.bidsPct - b.book!.bidsPct);
+          const peer = (i.peerGroups ?? []).find((x) => x.group === g);
+          const peerNote = peer && peer.side !== "mixed" ? ` · peer flow **${peer.side}**` : "";
+          let align = "";
+          if (peer?.side === "bullish" && buys.length >= sells.length && buys.length) align = " — book + peers favor **watching LONG**";
+          else if (peer?.side === "bearish" && sells.length >= buys.length && sells.length) align = " — book + peers favor **watching SHORT**";
+          else if (!peer || peer.side === "mixed") {
+            if (buys.length >= 2 && buys.length > sells.length) align = " — book leads **buy-side** (labels may lag)";
+            else if (sells.length >= 2 && sells.length > buys.length) align = " — book leads **sell-side** (labels may lag)";
+          }
+          md.push(`**${GROUP_LABEL[g]}**${peerNote}${align}`);
+          if (buys.length) md.push(`- More buys in book: ${buys.slice(0, 6).map((c) => `${c.name} (${c.book!.bidsPct.toFixed(0)}% bids${c.book!.fillsBuyPct != null ? `, fills ${c.book!.fillsBuyPct.toFixed(0)}% buy` : ""})`).join("; ")}`);
+          if (sells.length) md.push(`- More sells in book: ${sells.slice(0, 6).map((c) => `${c.name} (${c.book!.bidsPct.toFixed(0)}% bids${c.book!.fillsBuyPct != null ? `, fills ${c.book!.fillsBuyPct.toFixed(0)}% buy` : ""})`).join("; ")}`);
+          if (!buys.length && !sells.length) md.push("- Book near balanced on listed coins (45–55% bids).");
+        }
+      }
+    }
 
     // --- Catalysts ---
     const catal = i.coins.filter((c) => c.flaggedConfirmed);
@@ -469,20 +478,11 @@ export function buildSummary(i: SummaryInput): Summary {
   const at = i.priceAt ?? now;
   const find = (name: string) => i.coins.find((c) => c.name === name)!;
   const tfMsOf = (tf: "1H" | "4H") => (tf === "1H" ? 36e5 : 144e5);
-  const tracked: Tracked[] = [
-    ...ideas.map((d): Tracked => ({
-      id: `${at}-${d.name}-lean`, name: d.name, symbol: find(d.name).symbol, kind: "lean", group: `lean, ${d.tier === 1 ? "strong" : d.tier === 2 ? "weaker" : "weakest"} match`, side: d.side,
-      entry: find(d.name).price!, sl: mid(d.plan.sl), tp1: mid(d.plan.tp1), tp: mid(d.plan.tp), be: d.plan.breakEven, at, confirmed: null,
-    })),
-    // Hammers start as WATCH (confirmed: false). Check results flips them to confirmed when a later TF candle closes past the trigger.
-    ...[...hammers.filter((w) => w.side === "LONG").slice(0, 3), ...hammers.filter((w) => w.side === "SHORT").slice(0, 3)].map((w): Tracked => ({
-      id: `${at}-${w.name}-${w.tf}-hammer`, name: w.name, symbol: find(w.name).symbol, kind: "hammer", group: `${w.pattern} on ${w.tf}`, side: w.side,
-      entry: w.price, sl: mid(w.plan.sl), tp1: mid(w.plan.tp1), tp: mid(w.plan.tp), be: w.plan.breakEven, at,
-      confirmed: false,
-      trigger: w.trigger,
-      tfMs: tfMsOf(w.tf),
-      patternTs: w.openTs,
-    })),
-  ];
-  return { lean, score, reasons, ideas, hammers, tracked, skipped, text: md.join("\n") };
+  // Candle patterns removed from note + new tracked ideas; Book watch is the early-awareness layer.
+  const tracked: Tracked[] = ideas.map((d): Tracked => ({
+    id: `${at}-${d.name}-lean`, name: d.name, symbol: find(d.name).symbol, kind: "lean", group: `lean, ${d.tier === 1 ? "strong" : d.tier === 2 ? "weaker" : "weakest"} match`, side: d.side,
+    entry: find(d.name).price!, sl: mid(d.plan.sl), tp1: mid(d.plan.tp1), tp: mid(d.plan.tp), be: d.plan.breakEven, at, confirmed: null,
+  }));
+  return { lean, score, reasons, ideas, hammers: [], tracked, skipped, text: md.join("
+") };
 }
