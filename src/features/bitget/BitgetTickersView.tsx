@@ -268,17 +268,35 @@ export default function BitgetTickersView() {
       lines.push("Could not read the summary note");
     }
     try {
-      const book = JSON.parse(localStorage.getItem("bitget-book-v1") || "null") as { rows?: { name: string; buyPct: number }[] } | null;
+      const book = JSON.parse(localStorage.getItem("bitget-book-v1") || "null") as { rows?: { name: string; buyPct: number; symbol?: string }[] } | null;
       const peers = JSON.parse(localStorage.getItem("bitget-peerflow-v1") || "null") as { groups?: { group: string; side: string }[] } | null;
       const rowsB = book?.rows ?? [];
-      const buys = rowsB.filter((r) => r.buyPct >= 55).length;
-      const sells = rowsB.filter((r) => r.buyPct <= 45).length;
       const decided = (peers?.groups ?? []).filter((g) => g.side === "bullish" || g.side === "bearish");
-      if (rowsB.length) lines.push(`Book watch: ${buys} buy-side / ${sells} sell-side coins (≥55% / ≤45% bids)`);
-      else lines.push("Book watch: no book data");
-      if (decided.length) lines.push("Peers for book: " + decided.map((g) => `${g.group} ${g.side}`).join(", "));
+      // One line for peer lean (labels)
+      if (decided.length) lines.push("Peer flow: " + decided.map((g) => `${g.group} ${g.side}`).join(", "));
+      else if ((peers?.groups ?? []).length) lines.push("Peer flow: all mixed on 15m");
+      // Book by group (buy vs sell pressure)
+      if (rowsB.length) {
+        const byG = new Map<string, { buy: number; sell: number }>();
+        for (const r of rowsB) {
+          const row = rows.find((x) => x.name === r.name);
+          const g = groupOf(r.name, row?.bitgetSymbol || row?.symbol || r.name);
+          const cur = byG.get(g) || { buy: 0, sell: 0 };
+          if (r.buyPct >= 55) cur.buy++;
+          else if (r.buyPct <= 45) cur.sell++;
+          byG.set(g, cur);
+        }
+        const bits = [...byG.entries()]
+          .map(([g, v]) => {
+            if (!v.buy && !v.sell) return null;
+            const lean = v.buy > v.sell ? "buy-heavy" : v.sell > v.buy ? "sell-heavy" : "balanced";
+            return `${g} ${lean} (${v.buy} buy / ${v.sell} sell)`;
+          })
+          .filter(Boolean);
+        lines.push(bits.length ? "Book watch: " + bits.join("; ") : "Book watch: books near balanced");
+      } else lines.push("Book watch: no book data");
     } catch {
-      lines.push("Book watch: could not read data");
+      lines.push("Book/peer: could not read data");
     }
     try {
       const flags = computeFlags(rows, signals);
@@ -316,22 +334,6 @@ export default function BitgetTickersView() {
       }
     } catch {
       lines.push("SMA20 touch: could not read data");
-    }
-    try {
-      const s = JSON.parse(localStorage.getItem("bitget-peerflow-v1") || "null") as { groups?: { group: string; side: string; bull: number; bear: number; n: number }[] } | null;
-      const gs = s?.groups ?? [];
-      const bull = gs.filter((g) => g.side === "bullish");
-      const bear = gs.filter((g) => g.side === "bearish");
-      if (!gs.length) lines.push("Peer flow: no group data");
-      else {
-        const parts: string[] = [];
-        if (bull.length) parts.push("bullish " + bull.map((g) => g.group).join(","));
-        if (bear.length) parts.push("bearish " + bear.map((g) => g.group).join(","));
-        if (!parts.length) parts.push("all mixed on 15m");
-        lines.push("Peer flow: " + parts.join(" · "));
-      }
-    } catch {
-      lines.push("Peer flow: could not read data");
     }
     return lines;
   };

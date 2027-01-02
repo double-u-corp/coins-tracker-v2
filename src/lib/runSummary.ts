@@ -52,6 +52,12 @@ export type HammerIdea = {
 export type Tracked = {
   id: string; name: string; symbol: string; kind: "lean" | "hammer"; group: string; side: "LONG" | "SHORT";
   entry: number; sl: number; tp1: number; tp: number; be: number; at: number;
+  /** Position size from the calculator (fixed margin × leverage / entry). */
+  coins?: number;
+  marginUsdt?: number;
+  notionalUsdt?: number;
+  leverage?: number;
+  mode?: "isolated" | "cross";
   /** Hammer only: null = lean idea; false = still watching for confirm close; true = confirmed, levels are live. */
   confirmed: boolean | null;
   /** Hammer confirm level (next TF candle must close beyond this). */
@@ -268,7 +274,12 @@ export function buildSummary(i: SummaryInput): Summary {
           pts -= 1;
         }
       }
-      const plan = planTrade({ budgetUsdt: BUDGET_USDT, leverage: i.leverage, entry: c.price, dir: side, atr: c.atr1h, candle: c.candle, mode: i.mode });
+      // High unit price → slightly lower lev so coin size stays readable (default desk is still ~20x ISO)
+      const lev =
+        c.price >= 10_000 ? Math.min(i.leverage, 10)
+        : c.price >= 500 ? Math.min(i.leverage, 15)
+        : i.leverage;
+      const plan = planTrade({ budgetUsdt: BUDGET_USDT, leverage: lev, entry: c.price, dir: side, atr: c.atr1h, candle: c.candle, mode: i.mode });
       if (!plan.ok) { skipped.push(`${c.name}: ${plan.error}`); continue; }
       if (!c.book && tier === 1) tier = 2;
       if (c.flaggedConfirmed && !(c.support30?.at || c.support30?.near) && tier === 1) tier = 2;
@@ -538,7 +549,10 @@ export function buildSummary(i: SummaryInput): Summary {
   // Candle patterns removed from note + new tracked ideas; Book watch is the early-awareness layer.
   const tracked: Tracked[] = ideas.map((d): Tracked => ({
     id: `${at}-${d.name}-lean`, name: d.name, symbol: find(d.name).symbol, kind: "lean", group: `lean, ${d.tier === 1 ? "strong" : d.tier === 2 ? "weaker" : "weakest"} match`, side: d.side,
-    entry: find(d.name).price!, sl: mid(d.plan.sl), tp1: mid(d.plan.tp1), tp: mid(d.plan.tp), be: d.plan.breakEven, at, confirmed: null,
+    entry: find(d.name).price!, sl: mid(d.plan.sl), tp1: mid(d.plan.tp1), tp: mid(d.plan.tp), be: d.plan.breakEven, at,
+    coins: d.plan.coins, marginUsdt: d.plan.marginUsdt, notionalUsdt: d.plan.notionalUsdt,
+    leverage: i.leverage, mode: i.mode,
+    confirmed: null,
   }));
   return { lean, score, reasons, ideas, hammers: [], tracked, skipped, text: md.join("\n") };
 }

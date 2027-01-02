@@ -572,6 +572,20 @@ function Outcome({ t, onChange, onDelete, runLabel, ctx }: { t: TrackedIdea; onC
         {" · "}TP1 {px(t.tp1)} · TP {px(t.tp)}
         {t.edited ? " · your own levels" : ""} · from {clock(t.at)}
       </p>
+      {(() => {
+        const lev = t.leverage ?? 20;
+        const margin = t.marginUsdt ?? BUDGET_USDT;
+        const mode = t.mode ?? "isolated";
+        const coins = t.coins ?? (t.entry > 0 ? (margin * lev) / t.entry : null);
+        const notional = t.notionalUsdt ?? (coins != null ? coins * t.entry : margin * lev);
+        if (coins == null) return null;
+        const coinTxt = coins < 0.01 ? coins.toPrecision(3) : coins.toLocaleString(undefined, { maximumSignificantDigits: 4 });
+        return (
+          <p className="tabular-nums text-slate-700">
+            <span className="font-bold">Size:</span> ~{coinTxt} coins · {margin} USDT margin · {lev}x {mode} · ~{notional.toFixed(0)} USDT notional
+          </p>
+        );
+      })()}
       {r && (
         <p>
           {detail}
